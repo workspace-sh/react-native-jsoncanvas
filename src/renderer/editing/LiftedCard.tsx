@@ -2,7 +2,7 @@ import React from 'react';
 import {Circle, Group, Path, Picture, RoundedRect, Shadow, type SkPicture} from 'react-native-skia';
 import {useDerivedValue, type SharedValue} from 'react-native-reanimated';
 import type {CanvasEdge, CanvasNode, Rect} from '../../core';
-import {edgePaths} from '../edges/geometry';
+import {edgePaths} from '../../core/line-geometry';
 import {resolveEdgeColor} from '../theme';
 import {frameOf, type FrameValues} from './types';
 

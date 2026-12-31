@@ -1,11 +1,11 @@
-import type {EdgeEnd, EdgeSide, Rect} from '../../core';
+import type {EdgeEnd, EdgeSide, Rect} from './types';
 
 // Where a line runs between two cards. The live tree, the recorded Picture
 // and a line that follows a card being dragged (worked out on the UI thread,
 // hence the worklets) all draw from these, so a line never shifts as one
 // takes over from another.
 
-interface Point {
+export interface Point {
   x: number;
   y: number;
 }
@@ -94,4 +94,31 @@ export function edgePaths(
       y: 0.125 * a.y + 0.375 * cp1.y + 0.375 * cp2.y + 0.125 * b.y,
     },
   };
+}
+
+/** How far a point is from a line as it's drawn. */
+export function distanceToLine(p: Point, from: Rect, to: Rect, ends: {fromSide?: EdgeSide; toSide?: EdgeSide}): number {
+  const a = connectionPoint(from, ends.fromSide);
+  const b = connectionPoint(to, ends.toSide);
+  const {cp1, cp2} = controlPoints(a, b, ends.fromSide, ends.toSide);
+  const at = (t: number): Point => {
+    const u = 1 - t;
+    return {
+      x: u * u * u * a.x + 3 * u * u * t * cp1.x + 3 * u * t * t * cp2.x + t * t * t * b.x,
+      y: u * u * u * a.y + 3 * u * u * t * cp1.y + 3 * u * t * t * cp2.y + t * t * t * b.y,
+    };
+  };
+  // The curve as short straight pieces: near enough for a finger.
+  let nearest = Infinity;
+  let start = a;
+  for (let i = 1; i <= 24; i++) {
+    const end = at(i / 24);
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const long = dx * dx + dy * dy;
+    const along = long === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - start.x) * dx + (p.y - start.y) * dy) / long));
+    nearest = Math.min(nearest, Math.hypot(p.x - start.x - along * dx, p.y - start.y - along * dy));
+    start = end;
+  }
+  return nearest;
 }

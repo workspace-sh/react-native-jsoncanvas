@@ -18,7 +18,7 @@ import {buildParagraph, getParagraphColours} from './paragraphBuilder';
 import {pictureUri, type RemoteImages} from './utils/remoteImages';
 import {coveredBy} from './utils/covering';
 import {shapeClipPath, parallelogramPath} from './nodes/shapes';
-import {connectionPoint as getConnectionPoint, controlPoints as computeControlPoints, endAngle as bezierEndAngle} from './edges/geometry';
+import {connectionPoint as getConnectionPoint, controlPoints as computeControlPoints, endAngle as bezierEndAngle} from '../core/line-geometry';
 
 // ---------- Fonts ----------
 //
