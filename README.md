@@ -124,6 +124,39 @@ Render it beside the `CanvasView`, in the same coordinates. The example app
 (`example/expo-app/nodeMenu.tsx`) offers what Workspace does: copy, share
 and open.
 
+### Editing (iOS)
+
+`editable` lets a canvas be changed. There's no mode to enter: moving around
+works as before, and a card is changed by tapping it first.
+
+| | Nothing selected | A card selected |
+|---|---|---|
+| Drag | Moves around the canvas | On the card, moves it; on a corner, resizes it; elsewhere, moves around |
+| Tap a card | Selects it | The same card: writes in it. Another: selects that one |
+| Tap empty canvas | — | Deselects |
+| Long-press empty canvas | A new text card there | The same |
+
+```tsx
+const canvas = useRef<CanvasEditor>(null);
+
+<CanvasView
+  content={json}
+  documentId={path}
+  editable={canWrite}
+  onChange={save}                    // the whole .canvas file
+  onEditingChange={setEditing}       // what's selected, and what can be undone
+  onReady={controls => { canvas.current = controls.editor; }}
+/>
+```
+
+`editor` is what a host's own buttons call: `add`, `write`, `duplicate`,
+`remove`, `change` (a card into another kind), `name` (a group), `undo` and
+`redo`. `renderTextEditor` puts the host's own editor in a card.
+
+Fields the format doesn't name are kept, and a new card left empty goes away.
+The changes are pure functions in `src/core/editing.ts`, with no React, for
+any renderer to use.
+
 ### macOS (`react-native-macos`)
 
 RNGH on macOS can't see trackpad multi-finger gestures

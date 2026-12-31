@@ -74,16 +74,16 @@ export const EDGE_LABEL: PillMetrics = {
 };
 
 export interface LinkMetrics {
-  /** Baseline of the URL strip that sits above the hostname. */
-  readonly urlBarOffset: number;
-  /** Baseline of the hostname, the line that reads as the title. */
-  readonly hostnameOffset: number;
+  /** The site's baseline. */
+  readonly siteOffset: number;
+  /** The address's baseline, under it. */
+  readonly addressOffset: number;
 }
 
 /** Link node internals, measured down from the node's top padding. */
 export const LINK: LinkMetrics = {
-  urlBarOffset: 11,
-  hostnameOffset: 40,
+  siteOffset: 17,
+  addressOffset: 41,
 };
 
 export interface LabelMetrics {

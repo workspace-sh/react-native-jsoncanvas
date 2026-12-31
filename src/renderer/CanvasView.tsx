@@ -3,12 +3,7 @@ import {View, Text, Platform, StyleSheet, useColorScheme, useWindowDimensions, t
 import {GestureDetector, Gesture} from 'react-native-gesture-handler';
 import {useSharedValue, withDecay, cancelAnimation, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
-import {
-  parseCanvas,
-  createCanvasState,
-  type CanvasNode,
-  type CanvasEdge,
-} from '../core';
+import type {CanvasNode, CanvasEdge} from '../core';
 import {nodeContents} from './nodeContents';
 import {cameraActionForResize} from './keepCameraOnResize';
 import {fitCamera} from './fitCamera';
@@ -29,6 +24,10 @@ import {resolveScheme, getMutedTextColor} from './theme';
 import {CanvasProvider} from './CanvasContext';
 import {useViewportCulling} from './useViewportCulling';
 import type {ImageNames} from './utils/fileNodeLabel';
+import {useCanvasDocument} from './editing/useCanvasDocument';
+import {useCanvasEditing} from './editing/useCanvasEditing';
+import {TextEditorLayer} from './editing/TextEditorLayer';
+import type {CanvasEditingState, CanvasEditor, CanvasFeedback, CanvasTextEditorProps} from './editing/types';
 
 interface ViewState {
   translateX: number;
@@ -89,6 +88,8 @@ interface Props {
     find: (query: string) => FindResult;
     /** Show the next (1) or previous (-1) of what `find` found, wrapping round. */
     findStep: (step: 1 | -1) => FindResult;
+    /** Adds, writes, deletes and undoes, for the host's own controls. */
+    editor: CanvasEditor;
   }) => void;
   /**
    * Maximum gap between taps in the double-tap-to-zoom gesture (ms).
@@ -182,7 +183,36 @@ interface Props {
    * canvas's top passes the bar's height. Defaults to 0.
    */
   fitMargin?: number;
+  /**
+   * Which canvas this is, for a host whose `content` can change while it's
+   * open: edited here, or on another device. The camera is fitted once to
+   * each canvas, and stays while this does. Without it, every new `content`
+   * is another canvas.
+   */
+  documentId?: string;
+  /**
+   * The canvas can be edited: a tap selects a card, a drag on it moves it
+   * (on its corners, resizes it), a tap on it again writes in it, and a long
+   * press on empty canvas adds a card. Everything else is as without it.
+   * Off by default, and off for a file that can't be written to: then
+   * nothing can be selected.
+   */
+  editable?: boolean;
+  /** The canvas was edited: the whole `.canvas` file, to save. Give it back as `content` once it is. */
+  onChange?: (content: string) => void;
+  /** What's selected, whether it's written in, and what can be undone: for the host's controls. */
+  onEditingChange?: (state: CanvasEditingState) => void;
+  /** Something happened under the finger: for the host's haptics. */
+  onFeedback?: (what: CanvasFeedback) => void;
+  /** The host's own editor for a card's text; without one, a plain field. */
+  renderTextEditor?: (editor: CanvasTextEditorProps) => React.ReactNode;
+  /** What the host's bars cover at the top and bottom, in points (above the keyboard, while there is one): cards aren't added or written in under them. */
+  editingInsets?: {top: number; bottom: number};
+  /** The selected card's outline. The system's blue by default. */
+  selectionColor?: string;
 }
+
+const NO_INSETS = {top: 0, bottom: 0};
 
 /** A long-press on a node, as `onNodeLongPress` tells a host. */
 export interface NodeLongPress {
@@ -245,7 +275,7 @@ const CAMERA_ANIM_DURATION_MS = 300;
  * break rendering). Content changes flow through React reconciliation via
  * useMemo/useLayoutEffect on the content prop.
  */
-export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', onNodeLongPress, onNodeContextMenu, systemEdge = 0, fitMargin = 0}: Props) {
+export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', onNodeLongPress, onNodeContextMenu, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
   // `useWindowDimensions` returns the whole application window — on desktop
   // that includes the sidebar pane that sits to the left of the canvas
   // viewport. Computing "centre" against full-window dimensions lands the
@@ -343,26 +373,20 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     lastActionRef.current = action;
   }, []);
 
-  const canvasState = useMemo(() => {
-    try {
-      const doc = parseCanvas(content);
-      return createCanvasState(doc);
-    } catch {
-      return null;
-    }
-  }, [content]);
+  const doc = useCanvasDocument(content, documentId, onChange);
+  const {state: canvasState, document: canvasDocument, opened, revision} = doc;
 
   // Z-ordered: groups first (behind), then non-groups, preserving document order
   const allNodes = useMemo<CanvasNode[]>(() => {
-    const nodes = canvasState?.document.nodes ?? [];
+    const nodes = canvasDocument?.nodes ?? [];
     const groups = nodes.filter(n => n.type === 'group');
     const others = nodes.filter(n => n.type !== 'group');
     return [...groups, ...others];
-  }, [canvasState]);
+  }, [canvasDocument]);
 
   const allEdges = useMemo<CanvasEdge[]>(
-    () => canvasState?.document.edges ?? [],
-    [canvasState],
+    () => canvasDocument?.edges ?? [],
+    [canvasDocument],
   );
 
   const nodeMap = useMemo(() => {
@@ -394,19 +418,21 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
 
   // Capture screen dimensions at file-open time so sidebar toggle doesn't reset camera.
   const initialScreenRef = useRef({w: viewportWidth, h: viewportHeight});
-  // Track which `content` we've already fitted so re-renders triggered by
-  // layoutSize updates (e.g. sidebar toggle) don't reset the camera.
-  const fittedContentRef = useRef<string | null>(null);
+  // Track which canvas we've already fitted so re-renders triggered by
+  // layoutSize updates (e.g. sidebar toggle) or by edits don't reset the camera.
+  const fittedRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
-    if (allNodes.length === 0) return;
+    // An empty canvas has nothing to show, unless it's to be drawn on: then it
+    // opens on its middle, and the first card doesn't move the camera.
+    if (allNodes.length === 0 && !editable) return;
     // Defer until the canvas viewport has been measured. On first file open
     // layoutSize is null until onLayout fires, and falling back to window
     // dimensions here would centre against the wrong rectangle.
     if (!layoutSize) return;
-    // Already fitted for this content — a layoutSize change (sidebar toggle,
+    // Already fitted for this canvas — a layoutSize change (sidebar toggle,
     // window resize) shouldn't re-snap the camera.
-    if (fittedContentRef.current === content) return;
+    if (fittedRef.current === opened) return;
 
     // Snapshot current viewport dimensions for this file open
     initialScreenRef.current = {w: layoutSize.width, h: layoutSize.height};
@@ -441,9 +467,9 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
 
     // Sync culling bounds so first render has correct visible set
     updateBounds(tx, ty, s);
-    fittedContentRef.current = content;
+    fittedRef.current = opened;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content, layoutSize]);
+  }, [opened, layoutSize, allNodes.length === 0 && !editable]);
 
   // Debounced persistence of view state
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -485,7 +511,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     isCameraAnimating.value = false;
   }, [isCameraAnimating]);
 
-  const animateCamera = useCallback((toTx: number, toTy: number, toScale: number, durationMs: number = CAMERA_ANIM_DURATION_MS) => {
+  const animateCamera = useCallback((toTx: number, toTy: number, toScale: number, durationMs: number = CAMERA_ANIM_DURATION_MS, onArrive?: () => void) => {
     cancelCameraAnim();
     animCancelled.value = false;
     // Reveal the Picture overlay for the duration of this tween (#35).
@@ -532,6 +558,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         // the dead-zone threshold.
         updateBounds(toTx, toTy, toScale);
         saveViewState();
+        onArrive?.();
       }
     };
     animFrameRef.current = requestAnimationFrame(tick);
@@ -606,6 +633,25 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     const ty = sh / 2 - (node.y + node.height / 2) * s;
     animateCamera(tx, ty, s);
   }, [viewportWidth, viewportHeight, animateCamera]);
+
+  const cameraMoved = useCallback(() => {
+    lastActionRef.current = 'manual';
+  }, []);
+  const moveCamera = useCallback(
+    (tx: number, ty: number, s: number, onArrive?: () => void) => animateCamera(tx, ty, s, CAMERA_ANIM_DURATION_MS, onArrive),
+    [animateCamera],
+  );
+  const camera = useMemo(
+    () => ({translateX, translateY, scale}),
+    [translateX, translateY, scale],
+  );
+  const viewport = useMemo(() => ({width: viewportWidth, height: viewportHeight}), [viewportWidth, viewportHeight]);
+  const editing = useCanvasEditing({
+    editable: editable && canvasState !== null, doc, camera, viewport, minScale: MIN_SCALE, insets: editingInsets,
+    animateCamera: moveCamera, cameraMoved, onEditingChange, onFeedback,
+  });
+  const editorRef = useRef(editing.editor);
+  editorRef.current = editing.editor;
 
   // Toggle state: which node we last zoomed into. Re-tapping the same node
   // returns to fit-all; tapping a different node zooms there.
@@ -740,6 +786,19 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
       camera: {translateX, translateY, scale, isPinching},
       find,
       findStep,
+      editor: {
+        addTextCard: () => editorRef.current.addTextCard(),
+        add: (card, size) => editorRef.current.add(card, size),
+        change: (id, to) => editorRef.current.change(id, to),
+        name: (id, name) => editorRef.current.name(id, name),
+        write: id => editorRef.current.write(id),
+        finishWriting: () => editorRef.current.finishWriting(),
+        duplicate: id => editorRef.current.duplicate(id),
+        remove: id => editorRef.current.remove(id),
+        select: id => editorRef.current.select(id),
+        undo: () => editorRef.current.undo(),
+        redo: () => editorRef.current.redo(),
+      },
     });
     // Only call onReady once per mount — callbacks update via refs
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -939,7 +998,9 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     const frame = {x: node.x * s + translateX.value, y: node.y * s + translateY.value, width: node.width * s, height: node.height * s};
     return {at: {x, y}, frame, contents: nodeContents(node, canvasState), viewport: {width: viewportWidth, height: viewportHeight}};
   }, [canvasState, translateX, translateY, scale, viewportWidth, viewportHeight]);
+  const {onLongPress} = editing;
   const revealAt = useCallback((x: number, y: number) => {
+    if (onLongPress(x, y)) return;
     const hit = nodeAt(x, y);
     const host = onNodeLongPressRef.current;
     if (host) {
@@ -951,7 +1012,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     hoveredFileNodeIdRef.current = fileId;
     setHoveredFileNodeId(fileId);
     nameRevealed.value = fileId !== null;
-  }, [nodeAt, pressOn, nameRevealed]);
+  }, [nodeAt, pressOn, nameRevealed, onLongPress]);
 
   // Right-click or Control-click, on the Mac: tells the host (its own
   // context menu), as a long-press does on a touch screen. From the same
@@ -1223,14 +1284,16 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     });
   }, [translateX, translateY, scale, handleDoubleTap, doubleTapMaxDelayMs]);
 
+  // In a canvas that can be edited, a drag that starts on the selected card is
+  // the card's, before the canvas's own (it gives way at once when it starts
+  // anywhere else), and a single tap selects, beside the double-tap: neither
+  // waits for the other.
+  const {tapGesture: selectGesture, dragGesture, selection: selected} = editing;
   const gesture = useMemo(
-    () => Gesture.Simultaneous(pinchGesture, Gesture.Race(tapGesture, panGesture, longPressGesture)),
-    [panGesture, pinchGesture, tapGesture, longPressGesture],
-  );
-
-  const camera = useMemo(
-    () => ({translateX, translateY, scale}),
-    [translateX, translateY, scale],
+    () => editable
+      ? Gesture.Simultaneous(pinchGesture, selectGesture, Gesture.Race(tapGesture, Gesture.Exclusive(dragGesture, panGesture), longPressGesture))
+      : Gesture.Simultaneous(pinchGesture, Gesture.Race(tapGesture, panGesture, longPressGesture)),
+    [editable, panGesture, pinchGesture, tapGesture, longPressGesture, selectGesture, dragGesture],
   );
 
   // Viewport culling: filter nodes/edges to those near the visible area.
@@ -1250,6 +1313,12 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     [colorScheme],
   );
 
+  const selection = useMemo(
+    () => (selected ? {ids: selected.ids, lifting: selected.lifting, tint: selectionColor, outlined: !selected.writing} : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selected?.ids, selected?.lifting, selected?.writing, selectionColor],
+  );
+
   if (!canvasState) {
     return (
       <View style={styles.placeholder}>
@@ -1262,6 +1331,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
 
   return (
     <CanvasProvider value={contextValue}>
+      <View style={styles.root}>
       <GestureDetector gesture={gesture}>
         <View ref={canvasViewRef} style={styles.root} onLayout={onLayout} collapsable={false}>
           <SkiaCanvasLayer
@@ -1277,8 +1347,12 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             basePath={basePath}
             hoveredFileNodeId={hoveredFileNodeId}
             imageNames={imageNames}
+            revision={revision}
+            selection={selection}
+            onDrawn={editing.onDrawn}
           />
-          {minimap !== 'hidden' && allNodes.length > 0 && (
+          {/* Not over a selected card: it would cover a corner to drag, and the tap that reaches it. */}
+          {minimap !== 'hidden' && allNodes.length > 0 && !editing.writing && !selected && (
             <CanvasMinimap
               position={minimap}
               nodes={allNodes}
@@ -1299,6 +1373,20 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
           )}
         </View>
       </GestureDetector>
+      {editing.writing && (
+        <TextEditorLayer
+          key={editing.writing.nodeId}
+          writing={editing.writing}
+          camera={camera}
+          viewport={viewport}
+          insets={editingInsets}
+          colorScheme={colorScheme}
+          renderEditor={renderTextEditor}
+          onChangeText={editing.onChangeText}
+          onFinish={editing.editor.finishWriting}
+        />
+      )}
+      </View>
     </CanvasProvider>
   );
 }

@@ -1,0 +1,114 @@
+import {createCanvasState} from '../../core';
+import {edgeScroll, grabAt, revealCamera, selectableAt, writingCamera} from '../editing/hits';
+
+const text = (id: string, x: number, y: number) => ({id, type: 'text' as const, x, y, width: 100, height: 60, text: id});
+
+describe('selectableAt', () => {
+  const state = createCanvasState({
+    nodes: [
+      {id: 'g', type: 'group', x: 0, y: 0, width: 1000, height: 1000, label: 'Plans'},
+      text('a', 100, 100),
+    ],
+    edges: [],
+  });
+
+  it('is a card in a group, and the group by its edge or its label', () => {
+    expect(selectableAt(state, 150, 130, 1)?.id).toBe('a');
+    expect(selectableAt(state, 5, 500, 1)?.id).toBe('g');
+    expect(selectableAt(state, -5, 500, 1)?.id).toBe('g');
+    expect(selectableAt(state, 30, -20, 1)?.id).toBe('g');
+  });
+
+  it('is empty canvas inside a group and away from everything', () => {
+    expect(selectableAt(state, 500, 500, 1)).toBeNull();
+    expect(selectableAt(state, 500, -20, 1)).toBeNull();
+    expect(selectableAt(state, 2000, 2000, 1)).toBeNull();
+  });
+
+  it('takes the edge as wide on screen at any zoom', () => {
+    expect(selectableAt(state, 50, 500, 1)).toBeNull();
+    expect(selectableAt(state, 50, 500, 0.2)?.id).toBe('g');
+  });
+});
+
+describe('grabAt', () => {
+  const card = {x: 100, y: 100, width: 200, height: 120};
+
+  it('moves by the middle and resizes by the corners, in and out of the card', () => {
+    expect(grabAt(card, 200, 160)).toBe('move');
+    expect(grabAt(card, 90, 90)).toBe('top-left');
+    expect(grabAt(card, 110, 110)).toBe('top-left');
+    expect(grabAt(card, 310, 90)).toBe('top-right');
+    expect(grabAt(card, 90, 230)).toBe('bottom-left');
+    expect(grabAt(card, 299, 219)).toBe('bottom-right');
+  });
+
+  it('leaves what is beside the card to the canvas', () => {
+    expect(grabAt(card, 200, 90)).toBeNull();
+    expect(grabAt(card, 90, 160)).toBeNull();
+    expect(grabAt(card, 400, 400)).toBeNull();
+  });
+
+  it('can always move a small card', () => {
+    const small = {x: 100, y: 100, width: 30, height: 20};
+    expect(grabAt(small, 115, 110)).toBe('move');
+    expect(grabAt(small, 125, 116)).toBe('bottom-right');
+  });
+});
+
+describe('edgeScroll', () => {
+  it('is nothing in the middle, and faster nearer the edge', () => {
+    expect(edgeScroll(200, 0, 400, 16)).toBe(0);
+    const near = edgeScroll(40, 0, 400, 16);
+    expect(near).toBeGreaterThan(0);
+    expect(edgeScroll(10, 0, 400, 16)).toBeGreaterThan(near);
+    expect(edgeScroll(390, 0, 400, 16)).toBeLessThan(0);
+    // Past the edge is no faster than at it.
+    expect(edgeScroll(-100, 0, 400, 16)).toBe(edgeScroll(0, 0, 400, 16));
+  });
+});
+
+describe('revealCamera', () => {
+  const area = {width: 440, top: 100, bottom: 860};
+  const now = {tx: 220, ty: 480, s: 1};
+  const onScreen = (card: {x: number; y: number; width: number; height: number}, c: {tx: number; ty: number; s: number}) => {
+    expect(card.x * c.s + c.tx).toBeGreaterThanOrEqual(20 - 0.01);
+    expect((card.x + card.width) * c.s + c.tx).toBeLessThanOrEqual(420 + 0.01);
+    expect(card.y * c.s + c.ty).toBeGreaterThanOrEqual(120 - 0.01);
+    expect((card.y + card.height) * c.s + c.ty).toBeLessThanOrEqual(840 + 0.01);
+  };
+  it('stays where it is for a card that is seen', () => {
+    expect(revealCamera({x: -100, y: -100, width: 200, height: 100}, now, area, 0.1)).toBeNull();
+  });
+  it('moves no further than it has to', () => {
+    const card = {x: 100, y: 0, width: 200, height: 60};
+    const to = revealCamera(card, now, area, 0.1)!;
+    onScreen(card, to);
+    expect(to).toEqual({tx: 120, ty: 480, s: 1});
+  });
+  it('goes further out for a card too big, never further in', () => {
+    for (const card of [{x: 300, y: 500, width: 800, height: 300}, {x: -50, y: -4000, width: 100, height: 2000}]) {
+      const to = revealCamera(card, now, area, 0.1)!;
+      expect(to.s).toBeLessThan(1);
+      onScreen(card, to);
+    }
+    expect(revealCamera({x: 900, y: 0, width: 40, height: 40}, {...now, s: 0.5}, area, 0.1)!.s).toBe(0.5);
+  });
+});
+
+describe('writingCamera', () => {
+  const area = {width: 390, top: 100, bottom: 500};
+  it('puts a card across the screen, its text a readable size', () => {
+    const {tx, ty, s} = writingCamera({x: 1000, y: 2000, width: 260, height: 60}, area);
+    expect(s).toBe(1.3);
+    expect(1000 * s + tx).toBeCloseTo((390 - 338) / 2);
+    expect(2000 * s + ty).toBeGreaterThanOrEqual(112);
+    expect((2000 + 60) * s + ty).toBeLessThan(500);
+  });
+  it('starts a card too wide or too high at its top left', () => {
+    const {tx, ty, s} = writingCamera({x: 0, y: 0, width: 2000, height: 2000}, area);
+    expect(s).toBe(0.5);
+    expect(tx).toBe(12);
+    expect(ty).toBe(112);
+  });
+});

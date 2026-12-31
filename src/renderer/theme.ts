@@ -15,6 +15,8 @@ interface NodeColors {
    *  light canvas background. See #163. */
   activeTransparent: string;
   text: string;
+  /** Text on `active`, light or dark: whichever reads better on it, in either scheme. */
+  onActive: string;
 }
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
@@ -65,6 +67,25 @@ function resolveHsl(color?: string): [number, number, number] {
   return COLOR_PRESETS[color] ?? COLOR_PRESETS['0'];
 }
 
+/** How light a colour looks, 0 to 1 (WCAG's relative luminance). */
+function luminance(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map(at => {
+    const c = parseInt(hex.slice(at, at + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** How far apart two colours are to read one on the other (WCAG's contrast ratio, 1 to 21). */
+export function contrast(a: string, b: string): number {
+  const [x, y] = [luminance(a), luminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+function readableOn(fill: string): string {
+  return contrast('#FFFFFF', fill) >= contrast('#1F2937', fill) ? '#FFFFFF' : '#1F2937';
+}
+
 /**
  * Derive a full colour palette for a node or edge from a canvas colour value.
  * Mirrors the hesprs viewer's HSL processing approach.
@@ -81,6 +102,7 @@ export function getNodeColors(color: string | undefined, scheme: ColorScheme): N
       active: hsl(h, s, l),
       activeTransparent: hsla(h, s, l, 0),
       text: '#E5E7EB',
+      onActive: readableOn(hsl(h, s, l)),
     };
   }
 
@@ -91,6 +113,7 @@ export function getNodeColors(color: string | undefined, scheme: ColorScheme): N
     active: hsl(h, s, l),
     activeTransparent: hsla(h, s, l, 0),
     text: '#1F2937',
+    onActive: readableOn(hsl(h, s, l)),
   };
 }
 

@@ -4,6 +4,7 @@ import {canvasFont} from '../fonts';
 import type {LinkNode} from '../../core';
 import {getLinkColor, getMutedTextColor, type ColorScheme} from '../theme';
 import {LINK, NODE} from '../metrics';
+import {linkText} from './linkText';
 import {FONT_SIZE, SYSTEM_FONT} from '../typography';
 
 interface Props {
@@ -27,11 +28,6 @@ function getUrlFont() {
   return _urlFont;
 }
 
-function extractHostname(url: string): string {
-  const match = url.match(/^https?:\/\/([^/?#]+)/);
-  return match ? match[1] : url;
-}
-
 function SkiaLinkRendererView({node, colorScheme, offsetX, offsetY}: Props) {
   const hostnameFont = getHostnameFont();
   const urlFont = getUrlFont();
@@ -39,18 +35,17 @@ function SkiaLinkRendererView({node, colorScheme, offsetX, offsetY}: Props) {
 
   const linkColor = getLinkColor(colorScheme);
   const mutedColor = getMutedTextColor(colorScheme);
-  const hostname = extractHostname(node.url);
-
+  const {site, address} = linkText(node.url, node.width - NODE.padding * 2, {
+    site: text => hostnameFont.measureText(text).width,
+    address: text => urlFont.measureText(text).width,
+  });
   const x = node.x + offsetX + NODE.padding;
-  const urlBarY = node.y + offsetY + NODE.padding + LINK.urlBarOffset;
-  const hostnameY = node.y + offsetY + NODE.padding + LINK.hostnameOffset;
-  const urlY = hostnameY + 24;
+  const top = node.y + offsetY + NODE.padding;
 
   return (
     <>
-      <Text x={x} y={urlBarY} text={node.url} font={urlFont} color={mutedColor} />
-      <Text x={x} y={hostnameY} text={hostname} font={hostnameFont} color={linkColor} />
-      <Text x={x} y={urlY} text={node.url} font={urlFont} color={mutedColor} />
+      <Text x={x} y={top + LINK.siteOffset} text={site} font={hostnameFont} color={linkColor} />
+      <Text x={x} y={top + LINK.addressOffset} text={address} font={urlFont} color={mutedColor} />
     </>
   );
 }

@@ -1,8 +1,8 @@
-import {useState, useEffect, useRef} from 'react';
-import {Skia, createPicture, matchFont, PaintStyle, TileMode} from 'react-native-skia';
+import {useCallback, useState, useEffect, useRef} from 'react';
+import {ClipOp, Skia, createPicture, matchFont, PaintStyle, TileMode} from 'react-native-skia';
 import {canvasFont} from './fonts';
 import type {SkPicture, SkCanvas, SkFont, SkPaint, SkImage} from 'react-native-skia';
-import type {CanvasNode, CanvasEdge, TextNode, LinkNode, FileNode, GroupNode, EdgeSide} from '../core';
+import type {CanvasNode, CanvasEdge, TextNode, LinkNode, FileNode, GroupNode} from '../core';
 import type {EnrichedTextNode} from './extensions/cssclasses';
 import {hasCallouts, parseCallouts, getHeader, getFooter, getLabels, getCenteredCallout} from './extensions/callouts';
 import {
@@ -10,12 +10,15 @@ import {
   resolveEdgeColor, EDGE_LABEL_TEXT_COLOR, type ColorScheme,
 } from './theme';
 import {CHIP, EDGE_LABEL, FILE_IMAGE, GROUP_LABEL, LABEL, LINK, NODE, ZONE} from './metrics';
+import {linkText} from './nodes/linkText';
 import {FONT_SIZE, H4, SYSTEM_FONT, type FontConfig} from './typography';
 import {hasInlineLabel, isImageFile, type ImageNames} from './utils/fileNodeLabel';
 import {parseToSegments, toPlainText} from './markdown';
 import {buildParagraph, getParagraphColours} from './paragraphBuilder';
 import {resolveFileUri} from './utils/resolveFileUri';
+import {coveredBy} from './utils/covering';
 import {shapeClipPath, parallelogramPath} from './nodes/shapes';
+import {connectionPoint as getConnectionPoint, controlPoints as computeControlPoints, endAngle as bezierEndAngle} from './edges/geometry';
 
 // ---------- Fonts ----------
 //
@@ -137,57 +140,6 @@ function useTextPaint(color: string): SkPaint {
   _textPaint.setColor(Skia.Color(color));
   return _textPaint;
 }
-
-// ---------- Edge geometry ----------
-//
-// Colours and label metrics are shared with `EdgeRenderer` via `theme.ts` and
-// `metrics.ts`; only the curve maths below is restated here, because the two
-// paths express it differently (SkPath commands vs declarative components).
-
-function getConnectionPoint(node: CanvasNode, side?: EdgeSide, ox = 0, oy = 0) {
-  const cx = node.x + node.width / 2 + ox;
-  const cy = node.y + node.height / 2 + oy;
-  switch (side) {
-    case 'top': return {x: cx, y: node.y + oy};
-    case 'bottom': return {x: cx, y: node.y + node.height + oy};
-    case 'left': return {x: node.x + ox, y: cy};
-    case 'right': return {x: node.x + node.width + ox, y: cy};
-    default: return {x: cx, y: cy};
-  }
-}
-
-function computeControlPoints(
-  from: {x: number; y: number},
-  to: {x: number; y: number},
-  fromSide?: EdgeSide,
-  toSide?: EdgeSide,
-) {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const dist = Math.sqrt(dx * dx + dy * dy);
-  const curvature = Math.min(dist * 0.4, 120);
-  const sideOffset = (side: EdgeSide | undefined, fallbackH: number, fallbackV: number) => {
-    switch (side) {
-      case 'left': return {x: -curvature, y: 0};
-      case 'right': return {x: curvature, y: 0};
-      case 'top': return {x: 0, y: -curvature};
-      case 'bottom': return {x: 0, y: curvature};
-      default: return {x: fallbackH, y: fallbackV};
-    }
-  };
-  const o1 = sideOffset(fromSide, dx * 0.4, dy * 0.4);
-  const o2 = sideOffset(toSide, -dx * 0.4, -dy * 0.4);
-  return {
-    cp1: {x: from.x + o1.x, y: from.y + o1.y},
-    cp2: {x: to.x + o2.x, y: to.y + o2.y},
-  };
-}
-
-function bezierEndAngle(p: {x: number; y: number}, cp: {x: number; y: number}): number {
-  return Math.atan2(p.y - cp.y, p.x - cp.x);
-}
-
-// ---------- Draw functions ----------
 
 const SVG_RE = /\.svg$/i;
 const RASTER_RE = /\.(png|jpg|jpeg|gif|webp|bmp|ico)$/i;
@@ -636,17 +588,14 @@ function drawLinkNode(canvas: SkCanvas, node: LinkNode, colorScheme: ColorScheme
   const linkColor = getLinkColor(colorScheme);
   const mutedColor = getMutedTextColor(colorScheme);
 
-  const match = node.url.match(/^https?:\/\/([^/?#]+)/);
-  const hostname = match ? match[1] : node.url;
-
+  const {site, address} = linkText(node.url, node.width - NODE.padding * 2, {
+    site: text => getHostnameFont().measureText(text).width,
+    address: text => getUrlFont().measureText(text).width,
+  });
   const x = node.x + NODE.padding;
-  const urlBarY = node.y + NODE.padding + LINK.urlBarOffset;
-  const hostnameY = node.y + NODE.padding + LINK.hostnameOffset;
-  const urlY = hostnameY + 24;
-
-  canvas.drawText(node.url, x, urlBarY, useTextPaint(mutedColor), getUrlFont());
-  canvas.drawText(hostname, x, hostnameY, useTextPaint(linkColor), getHostnameFont());
-  canvas.drawText(node.url, x, urlY, useTextPaint(mutedColor), getUrlFont());
+  const top = node.y + NODE.padding;
+  canvas.drawText(site, x, top + LINK.siteOffset, useTextPaint(linkColor), getHostnameFont());
+  canvas.drawText(address, x, top + LINK.addressOffset, useTextPaint(mutedColor), getUrlFont());
 }
 
 function drawFileLabel(canvas: SkCanvas, node: FileNode, colorScheme: ColorScheme, imageNames: ImageNames) {
@@ -699,7 +648,7 @@ function drawGroupLabel(canvas: SkCanvas, node: GroupNode, colorScheme: ColorSch
     {rect: {x, y, width: pillWidth, height: pillHeight}, rx: EDGE_LABEL.radius, ry: EDGE_LABEL.radius},
     useFillPaint(colors.active),
   );
-  canvas.drawText(node.label, x + GROUP_LABEL.paddingX, y + GROUP_LABEL.paddingY + FONT_SIZE.groupLabel, useTextPaint(colors.text), font);
+  canvas.drawText(node.label, x + GROUP_LABEL.paddingX, y + GROUP_LABEL.paddingY + FONT_SIZE.groupLabel, useTextPaint(colors.onActive), font);
 }
 
 function drawEdge(canvas: SkCanvas, edge: CanvasEdge, fromNode: CanvasNode, toNode: CanvasNode) {
@@ -763,6 +712,8 @@ interface RecordingInputs {
   basePath?: string;
   /** Whether image names are drawn in their cards (CanvasView's `imageNames`). */
   imageNames?: ImageNames;
+  /** Which version of the document this is: the recording made of it says so (`CanvasPictures.revision`). */
+  revision?: number;
 }
 
 /**
@@ -809,11 +760,28 @@ function sortInputs(inputs: RecordingInputs) {
     fileNodes: allNodes.filter((n): n is FileNode => n.type === 'file'),
     labelledGroups: groupNodes.filter(n => !!n.label),
     resolvedEdges,
+    covered: coveredBy(allNodes),
     bounds,
   };
 }
 
 type Sorted = ReturnType<typeof sortInputs>;
+
+/** Draw what's in a card, less where the cards over it cover it. */
+function drawUncovered(canvas: SkCanvas, d: Sorted, node: CanvasNode, draw: () => void) {
+  const outlines = d.covered.get(node.id);
+  if (!outlines) {
+    draw();
+    return;
+  }
+  canvas.save();
+  for (const outline of outlines) {
+    const path = Skia.Path.MakeFromSVGString(outline);
+    if (path) canvas.clipPath(path, ClipOp.Difference, true);
+  }
+  draw();
+  canvas.restore();
+}
 
 /**
  * The canvas's drawing, layer by layer, bottom to top. Each layer is its own
@@ -838,13 +806,13 @@ const LAYERS = {
   },
   /** Layer 5: text, links and file labels. */
   text: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs) => {
-    for (const node of d.textNodes) drawTextNode(canvas, node, inputs.colorScheme);
-    for (const node of d.linkNodes) drawLinkNode(canvas, node, inputs.colorScheme);
-    for (const node of d.fileNodes) drawFileLabel(canvas, node, inputs.colorScheme, inputs.imageNames ?? 'onReveal');
+    for (const node of d.textNodes) drawUncovered(canvas, d, node, () => drawTextNode(canvas, node, inputs.colorScheme));
+    for (const node of d.linkNodes) drawUncovered(canvas, d, node, () => drawLinkNode(canvas, node, inputs.colorScheme));
+    for (const node of d.fileNodes) drawUncovered(canvas, d, node, () => drawFileLabel(canvas, node, inputs.colorScheme, inputs.imageNames ?? 'onReveal'));
   },
   /** Layer 5: file images. */
   fileImages: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs, images: ImageCache) => {
-    for (const node of d.fileNodes) drawFileImage(canvas, node, images, inputs.basePath, inputs.imageNames ?? 'onReveal');
+    for (const node of d.fileNodes) drawUncovered(canvas, d, node, () => drawFileImage(canvas, node, images, inputs.basePath, inputs.imageNames ?? 'onReveal'));
   },
   /** Layer 6: group labels. */
   groupLabels: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs) => {
@@ -918,7 +886,35 @@ export function loadNodeImages(nodes: CanvasNode[], basePath?: string): Promise<
 export interface CanvasPictures {
   full: SkPicture;
   overview: SkPicture;
+  /** The version of the document they were recorded from. */
+  revision: number;
 }
+
+/**
+ * The canvas less the cards lifted out of it (being dragged or resized), in
+ * two: what's under the lines, and what's over them, so a lifted card's own
+ * lines are drawn between as they are in place.
+ */
+export interface RestPictures {
+  /** The lifted cards' ids, joined: which lift this was recorded for. */
+  of: string;
+  under: SkPicture;
+  over: SkPicture;
+  /** `over` without text, for far zoomed out. */
+  overOverview: SkPicture;
+}
+
+/** The layers under the lines. */
+const UNDER_LAYERS: LayerName[] = ['groups', 'groupImages'];
+
+/** `next`, or the array it was before when they hold the same items. */
+function useSameItems<T>(next: T[]): T[] {
+  const kept = useRef(next);
+  if (kept.current !== next && (kept.current.length !== next.length || next.some((item, i) => item !== kept.current[i]))) kept.current = next;
+  return kept.current;
+}
+
+const NONE: never[] = [];
 
 // ---------- Hook ----------
 
@@ -933,7 +929,14 @@ export interface CanvasPictures {
  * The Picture is recorded lazily after inputs change (double-RAF to avoid
  * recording during active layout). Returns null if no Picture is available yet.
  */
-export function useCanvasPicture(inputs: RecordingInputs): CanvasPictures | null {
+export function useCanvasPicture(inputs: RecordingInputs, lifted: ReadonlySet<string> | null = null): {
+  pictures: CanvasPictures | null;
+  /** The canvas without `lifted`, once it's recorded. */
+  rest: RestPictures | null;
+  /** Records a few cards on their own, with the images loaded so far. */
+  recordNodes: (nodes: CanvasNode[], edges: CanvasEdge[]) => SkPicture;
+} {
+  const [rest, setRest] = useState<RestPictures | null>(null);
   const [picture, setPicture] = useState<CanvasPictures | null>(null);
   const imageCacheRef = useRef<ImageCache>(new Map());
   const inFlightRef = useRef<Set<string>>(new Set());
@@ -997,6 +1000,7 @@ export function useCanvasPicture(inputs: RecordingInputs): CanvasPictures | null
         setPicture({
           full: composeLayers(layers, DETAIL_LAYERS.full, sorted.bounds),
           overview: composeLayers(layers, DETAIL_LAYERS.overview, sorted.bounds),
+          revision: current.revision ?? 0,
         });
       });
     });
@@ -1004,5 +1008,34 @@ export function useCanvasPicture(inputs: RecordingInputs): CanvasPictures | null
     return () => { cancelled = true; };
   }, [inputs.nodeMap, inputs.colorScheme, inputs.imageNames, cacheVersion]);
 
-  return picture;
+  // Effect 3 — the rest of the canvas, while a card is selected: recorded
+  // ahead of the drag, and kept through it and after (the drop changes only
+  // what isn't in it).
+  const restNodes = useSameItems(lifted ? inputs.allNodes.filter(n => !lifted.has(n.id)) : NONE);
+  const restEdges = useSameItems(lifted ? inputs.edges.filter(e => !lifted.has(e.fromNode) && !lifted.has(e.toNode)) : NONE);
+  const of = lifted ? Array.from(lifted).join(' ') : null;
+  useEffect(() => {
+    if (of === null) {
+      setRest(null);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const current: RecordingInputs = {...inputsRef.current, allNodes: restNodes, edges: restEdges};
+      const sorted = sortInputs(current);
+      const layers: Partial<Record<LayerName, SkPicture>> = {};
+      for (const name of LAYER_ORDER) layers[name] = recordLayer(name, sorted, current, imageCacheRef.current);
+      const over = (names: LayerName[]) => composeLayers(layers, names.filter(n => !UNDER_LAYERS.includes(n)), sorted.bounds);
+      setRest({of, under: composeLayers(layers, UNDER_LAYERS, sorted.bounds), over: over(DETAIL_LAYERS.full), overOverview: over(DETAIL_LAYERS.overview)});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [of, restNodes, restEdges, inputs.colorScheme, inputs.imageNames, cacheVersion]);
+
+  const recordNodes = useCallback((nodes: CanvasNode[], edges: CanvasEdge[]): SkPicture => {
+    const {colorScheme, basePath, imageNames} = inputsRef.current;
+    return recordNodesPicture(nodes, edges, colorScheme, basePath, imageNames ?? 'onReveal', imageCacheRef.current);
+    // A new function when what it would draw has changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputs.colorScheme, inputs.imageNames, inputs.basePath, cacheVersion]);
+
+  return {pictures: picture, rest, recordNodes};
 }

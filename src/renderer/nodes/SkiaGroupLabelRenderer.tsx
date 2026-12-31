@@ -51,7 +51,7 @@ function SkiaGroupLabelRendererView({node, colorScheme, offsetX, offsetY}: Props
         y={y + GROUP_LABEL.paddingY + FONT_SIZE.groupLabel}
         text={node.label}
         font={font}
-        color={colors.text}
+        color={colors.onActive}
       />
     </>
   );

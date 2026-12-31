@@ -14,9 +14,12 @@ import {createSpatialIndex, type SpatialIndex} from './spatial-index';
 import {
   createCommandHistory,
   invertOperation,
+  joinOperations,
   type CanvasCommandHistory,
   type Operation,
+  type PlacedEdge,
 } from './operations';
+import {withDistinctIds} from './ids';
 
 export interface CanvasState {
   readonly document: CanvasDocument;
@@ -30,6 +33,8 @@ export interface CanvasState {
 
   addNode(node: CanvasNode): void;
   removeNode(nodeId: string): void;
+  /** Another card with the same id in a card's place: its lines and its place in the stack stay. */
+  replaceNode(node: CanvasNode): void;
   moveNode(nodeId: string, x: number, y: number): void;
   resizeNode(nodeId: string, width: number, height: number): void;
   addEdge(edge: CanvasEdge): void;
@@ -51,15 +56,58 @@ export interface CanvasState {
     backgroundStyle: GroupBackgroundStyle | undefined,
   ): void;
 
-  undo(): void;
-  redo(): void;
+  /**
+   * Everything `change` does, as one step to undo. A change that does
+   * nothing leaves no step. Changes that carry the same `name`, one after
+   * another, are one step together: a text as it's typed.
+   */
+  transact(change: () => void, name?: string): void;
+
+  /** Take back the step `name`, if it's the last one, leaving nothing to do again. False when it isn't. */
+  forget(name: string): boolean;
+
+  /** Take back the last step, or do it again. False when there was none. */
+  undo(): boolean;
+  redo(): boolean;
 }
 
-export function createCanvasState(doc: CanvasDocument): CanvasState {
+/** `map` with `value` put in at `index` (at the end without one). The Map's order is the document's. */
+function insertAt<T>(map: Map<string, T>, id: string, value: T, index: number | undefined): void {
+  if (index === undefined || index >= map.size) {
+    map.set(id, value);
+    return;
+  }
+  const after = Array.from(map.entries()).slice(Math.max(0, index));
+  for (const [key] of after) map.delete(key);
+  map.set(id, value);
+  for (const [key, was] of after) map.set(key, was);
+}
+
+function indexIn(map: Map<string, unknown>, id: string): number {
+  let i = 0;
+  for (const key of map.keys()) {
+    if (key === id) return i;
+    i++;
+  }
+  return -1;
+}
+
+/**
+ * A document that can be read and changed. `kept` is the history to go on
+ * with, when this is the same canvas read again (another device changed it):
+ * what was done before can still be undone. A step whose card has since gone
+ * does nothing.
+ */
+export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHistory): CanvasState {
+  // Fields beside the nodes and edges that the spec doesn't name are kept.
+  const doc = withDistinctIds(source);
   const nodes = new Map<string, CanvasNode>();
   const edges = new Map<string, CanvasEdge>();
   const spatialIndex: SpatialIndex = createSpatialIndex();
-  const history: CanvasCommandHistory = createCommandHistory();
+  const history: CanvasCommandHistory = kept ?? createCommandHistory();
+  let steps: Operation[] | null = null;
+  /** The last step's name, while nothing else has been done, undone or done again since. */
+  let open: string | null = null;
 
   // Nodes array is ordered by z-index — preserve insertion order via the Map
   for (const node of doc.nodes ?? []) {
@@ -70,11 +118,29 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
     edges.set(edge.id, edge);
   }
 
+  function record(op: Operation): void {
+    applyOperation(op);
+    if (steps) steps.push(op);
+    else {
+      history.record(op);
+      open = null;
+    }
+  }
+
   function applyOperation(op: Operation): void {
     switch (op.type) {
+      case 'batch': {
+        for (const step of op.ops) applyOperation(step);
+        break;
+      }
       case 'addNode': {
-        nodes.set(op.node.id, op.node);
+        // There already: an undo of a delete, after another device brought it back.
+        if (nodes.has(op.node.id)) return;
+        insertAt(nodes, op.node.id, op.node, op.index);
         spatialIndex.insert(op.node);
+        for (const {edge, index} of op.edges ?? []) {
+          if (!edges.has(edge.id) && nodes.has(edge.fromNode) && nodes.has(edge.toNode)) insertAt(edges, edge.id, edge, index);
+        }
         break;
       }
       case 'removeNode': {
@@ -105,7 +171,8 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         break;
       }
       case 'addEdge': {
-        edges.set(op.edge.id, op.edge);
+        if (edges.has(op.edge.id)) return;
+        insertAt(edges, op.edge.id, op.edge, op.index);
         break;
       }
       case 'removeEdge': {
@@ -169,6 +236,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
 
   function getDocument(): CanvasDocument {
     return {
+      ...doc,
       nodes: Array.from(nodes.values()),
       edges: Array.from(edges.values()),
     };
@@ -209,16 +277,35 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
 
     addNode(node: CanvasNode): void {
       const op: Operation = {type: 'addNode', node};
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     removeNode(nodeId: string): void {
       const node = nodes.get(nodeId);
       if (!node) return;
-      const op: Operation = {type: 'removeNode', nodeId, node};
-      applyOperation(op);
-      history.record(op);
+      const connected: PlacedEdge[] = [];
+      let i = 0;
+      for (const edge of edges.values()) {
+        if (edge.fromNode === nodeId || edge.toNode === nodeId) connected.push({edge, index: i});
+        i++;
+      }
+      const op: Operation = {type: 'removeNode', nodeId, node, index: indexIn(nodes, nodeId), edges: connected};
+      record(op);
+    },
+
+    replaceNode(node: CanvasNode): void {
+      if (!nodes.has(node.id)) return;
+      this.transact(() => {
+        const index = indexIn(nodes, node.id);
+        const placed: PlacedEdge[] = [];
+        let i = 0;
+        for (const edge of edges.values()) {
+          if (edge.fromNode === node.id || edge.toNode === node.id) placed.push({edge, index: i});
+          i++;
+        }
+        this.removeNode(node.id);
+        record({type: 'addNode', node, index, edges: placed});
+      });
     },
 
     moveNode(nodeId: string, x: number, y: number): void {
@@ -232,8 +319,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         prevX: node.x,
         prevY: node.y,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     resizeNode(nodeId: string, width: number, height: number): void {
@@ -247,22 +333,19 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         prevWidth: node.width,
         prevHeight: node.height,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     addEdge(edge: CanvasEdge): void {
       const op: Operation = {type: 'addEdge', edge};
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     removeEdge(edgeId: string): void {
       const edge = edges.get(edgeId);
       if (!edge) return;
-      const op: Operation = {type: 'removeEdge', edgeId, edge};
-      applyOperation(op);
-      history.record(op);
+      const op: Operation = {type: 'removeEdge', edgeId, edge, index: indexIn(edges, edgeId)};
+      record(op);
     },
 
     updateNodeColor(nodeId: string, color: CanvasColor | undefined): void {
@@ -274,8 +357,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         color,
         prevColor: node.color,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     updateTextNodeText(nodeId: string, text: string): void {
@@ -287,8 +369,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         text,
         prevText: node.text,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     updateLinkNodeUrl(nodeId: string, url: string): void {
@@ -300,8 +381,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         url,
         prevUrl: node.url,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     updateFileNode(nodeId: string, file: string, subpath: string | undefined): void {
@@ -315,8 +395,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         prevFile: node.file,
         prevSubpath: node.subpath,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     updateGroupNodeLabel(nodeId: string, label: string | undefined): void {
@@ -328,8 +407,7 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         label,
         prevLabel: node.label,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
     updateGroupNodeBackground(
@@ -347,20 +425,53 @@ export function createCanvasState(doc: CanvasDocument): CanvasState {
         prevBackground: node.background,
         prevBackgroundStyle: node.backgroundStyle,
       };
-      applyOperation(op);
-      history.record(op);
+      record(op);
     },
 
-    undo(): void {
-      const op = history.undo();
-      if (!op) return;
+    transact(change: () => void, name?: string): void {
+      // Inside another: part of that one's step.
+      if (steps) {
+        change();
+        return;
+      }
+      const ops: Operation[] = [];
+      steps = ops;
+      try {
+        change();
+      } finally {
+        steps = null;
+        if (ops.length > 0) {
+          const before = name !== undefined && open === name ? history.drop() : undefined;
+          const all = joinOperations([...(before ? (before.type === 'batch' ? before.ops : [before]) : []), ...ops]);
+          history.record(all.length === 1 ? all[0] : {type: 'batch', ops: all});
+          open = name ?? null;
+        }
+      }
+    },
+
+    forget(name: string): boolean {
+      if (open !== name) return false;
+      open = null;
+      const op = history.drop();
+      if (!op) return false;
       applyOperation(invertOperation(op));
+      return true;
     },
 
-    redo(): void {
+    undo(): boolean {
+      open = null;
+      const op = history.undo();
+      if (!op) return false;
+      applyOperation(invertOperation(op));
+      return true;
+    },
+
+    redo(): boolean {
+      open = null;
       const op = history.redo();
-      if (!op) return;
+      if (!op) return false;
       applyOperation(op);
+      return true;
     },
   };
 }
