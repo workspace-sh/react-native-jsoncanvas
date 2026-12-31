@@ -157,6 +157,28 @@ Fields the format doesn't name are kept, and a new card left empty goes away.
 The changes are pure functions in `src/core/editing.ts`, with no React, for
 any renderer to use.
 
+### Pictures on the web
+
+A card or a group's background can name its picture by a web address. It's
+loaded only when `remoteImages` says it may be. Until then the card says "Load
+Image" and the site it's from, and a tap on it asks:
+
+```tsx
+<CanvasView
+  content={json}
+  remoteImages={{
+    mayLoad: url => allowed.has(new URL(url).host),
+    // `at`: the card, in the view's coordinates. `all`: every such picture in the canvas.
+    ask: async (url, at, all) => askReader(url, at, all),
+  }}
+/>
+```
+
+Give a new `mayLoad` when an answer changes, and the canvas is drawn again.
+Without `ask` the card says the image isn't loaded; without `remoteImages`,
+none is. `CanvasNodePreview` takes the same. `webPictures(document)` lists the
+addresses. The GTK view draws no pictures, so it loads none.
+
 ### macOS (`react-native-macos`)
 
 RNGH on macOS can't see trackpad multi-finger gestures

@@ -5,7 +5,8 @@ import {SYSTEM_FONT} from '../typography';
 import type {FileNode} from '../../core';
 import {getChipBackground, getMutedTextColor, getTextColor, type ColorScheme} from '../theme';
 import {CHIP, LABEL} from '../metrics';
-import {hasInlineLabel, isImageFile, type ImageNames} from '../utils/fileNodeLabel';
+import {cardLabel, type ImageNames} from '../utils/fileNodeLabel';
+import type {RemoteImages} from '../utils/remoteImages';
 
 interface Props {
   node: FileNode;
@@ -19,6 +20,7 @@ interface Props {
   revealed?: boolean;
   /** Whether image names show in the card or only when revealed. */
   imageNames?: ImageNames;
+  remoteImages?: RemoteImages;
 }
 
 let _nameFont: ReturnType<typeof matchFont> | null = null;
@@ -52,7 +54,7 @@ function getSubpathFont() {
  * for the live tree during a pinch, and a hover chip baked into it would
  * freeze mid-gesture. Hover is a live-tree-only affordance.
  */
-function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = false, imageNames = 'onReveal'}: Props) {
+function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = false, imageNames = 'onReveal', remoteImages}: Props) {
   const nameFont = getNameFont();
   const subpathFont = getSubpathFont();
   if (!nameFont) return null;
@@ -60,15 +62,14 @@ function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = f
   const textColor = getTextColor(colorScheme);
   const mutedColor = getMutedTextColor(colorScheme);
   const fileName = node.file.split('/').pop() ?? node.file;
-  const isImage = isImageFile(node.file);
-  const inline = hasInlineLabel(node, imageNames);
+  const label = cardLabel(node, imageNames, remoteImages);
 
   const labelX = node.x + offsetX + node.width / 2;
   const nameWidth = nameFont.measureText(fileName).width;
 
   // Image node on a platform that can reveal on demand: nothing inline, and
   // the chip only once the pointer is actually over it.
-  if (isImage && !inline) {
+  if (!label) {
     if (!revealed) return null;
 
     // Below the node rather than over it — the image is the content, and a
@@ -111,19 +112,18 @@ function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = f
 
   // Inline label: under the image on an image node (whose destination box
   // reserves room for it), vertically centred on a node with no other content.
-  const labelY = isImage
-    ? node.y + offsetY + node.height - LABEL.imageBaselineFromBottom
-    : node.y + offsetY + node.height / 2 + LABEL.centredBaselineNudge;
-  const nameX = labelX - nameWidth / 2;
+  const labelY = label.centred
+    ? node.y + offsetY + node.height / 2 + LABEL.centredBaselineNudge
+    : node.y + offsetY + node.height - LABEL.imageBaselineFromBottom;
 
   return (
     <>
-      <Text x={nameX} y={labelY} text={fileName} font={nameFont} color={textColor} />
-      {node.subpath && subpathFont && (
+      <Text x={labelX - nameFont.measureText(label.name).width / 2} y={labelY} text={label.name} font={nameFont} color={textColor} />
+      {label.detail && subpathFont && (
         <Text
-          x={labelX - subpathFont.measureText(node.subpath).width / 2}
+          x={labelX - subpathFont.measureText(label.detail).width / 2}
           y={labelY + CHIP.subpathLineHeight}
-          text={node.subpath}
+          text={label.detail}
           font={subpathFont}
           color={mutedColor}
         />

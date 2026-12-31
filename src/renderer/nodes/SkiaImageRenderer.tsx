@@ -2,7 +2,7 @@ import React, {memo} from 'react';
 import {Image, ImageSVG, useImage, Group, rect, fitbox, type SkSVG, type SkImage} from 'react-native-skia';
 import type {FileNode} from '../../core';
 import {devFlags} from '../devFlags';
-import {resolveFileUri} from '../utils/resolveFileUri';
+import {pictureUri, waitingFor, type RemoteImages} from '../utils/remoteImages';
 import {useValidatedSvg, getBrokenImageSvg, type ValidatedSvg} from '../utils/useValidatedSvg';
 import {hasInlineLabel, type ImageNames} from '../utils/fileNodeLabel';
 import {FILE_IMAGE} from '../metrics';
@@ -15,6 +15,7 @@ interface Props {
   basePath?: string;
   /** Whether image names show in the card, so whether room is left for one. */
   imageNames?: ImageNames;
+  remoteImages?: RemoteImages;
 }
 
 const IMAGE_RE = /\.(png|jpg|jpeg|gif|webp|bmp|ico)$/i;
@@ -75,8 +76,8 @@ function BrokenImage({x, y, w, h}: {x: number; y: number; w: number; h: number})
   return renderSvg(broken.svg, broken.intrinsicWidth, broken.intrinsicHeight, x, y, w, h);
 }
 
-function SkiaRasterImage({node, offsetX, offsetY, basePath, imageNames}: Props) {
-  const uri = resolveFileUri(node.file, basePath);
+function SkiaRasterImage({node, offsetX, offsetY, basePath, imageNames, remoteImages}: Props) {
+  const uri = pictureUri(node, basePath, remoteImages);
   const image: SkImage | null = useImage(uri);
   const {x, y, w, h} = destBox(node, offsetX, offsetY, imageNames);
   if (w === 0 || h === 0) return null;
@@ -102,8 +103,8 @@ function SkiaRasterImage({node, offsetX, offsetY, basePath, imageNames}: Props) 
   );
 }
 
-function SkiaSvgImage({node, offsetX, offsetY, basePath, imageNames}: Props) {
-  const uri = resolveFileUri(node.file, basePath);
+function SkiaSvgImage({node, offsetX, offsetY, basePath, imageNames, remoteImages}: Props) {
+  const uri = pictureUri(node, basePath, remoteImages);
   const result: ValidatedSvg | null = useValidatedSvg(uri);
   const {x, y, w, h} = destBox(node, offsetX, offsetY, imageNames);
   if (w === 0 || h === 0) return null;
@@ -123,7 +124,8 @@ function SkiaImageRendererView(props: Props) {
   const {node} = props;
   const isSvg = SVG_RE.test(node.file);
   const isImage = IMAGE_RE.test(node.file) || isSvg;
-  if (!isImage) return null;
+  // One that waits to be loaded says so in its card's label.
+  if (!isImage || waitingFor(node, props.remoteImages) !== null) return null;
   return isSvg ? <SkiaSvgImage {...props} /> : <SkiaRasterImage {...props} />;
 }
 

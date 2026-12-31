@@ -3,7 +3,7 @@ import {View, Text, Platform, StyleSheet, useColorScheme, useWindowDimensions, t
 import {GestureDetector, Gesture} from 'react-native-gesture-handler';
 import {useSharedValue, withDecay, cancelAnimation, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
-import type {CanvasNode, CanvasEdge} from '../core';
+import {cardAt, webPictures, type CanvasNode, type CanvasEdge} from '../core';
 import {nodeContents} from './nodeContents';
 import {cameraActionForResize} from './keepCameraOnResize';
 import {fitCamera} from './fitCamera';
@@ -24,6 +24,7 @@ import {resolveScheme, getMutedTextColor} from './theme';
 import {CanvasProvider} from './CanvasContext';
 import {useViewportCulling} from './useViewportCulling';
 import type {ImageNames} from './utils/fileNodeLabel';
+import {waitingFor, type RemoteImages} from './utils/remoteImages';
 import {useCanvasDocument} from './editing/useCanvasDocument';
 import {useCanvasEditing} from './editing/useCanvasEditing';
 import {TextEditorLayer} from './editing/TextEditorLayer';
@@ -153,6 +154,12 @@ interface Props {
    */
   imageNames?: ImageNames;
   /**
+   * Pictures the canvas names by a web address: whether each may be loaded,
+   * and how to ask. Until one may, its card says so, and a tap on it asks.
+   * Without this, none is loaded.
+   */
+  remoteImages?: RemoteImages;
+  /**
    * A node was long-pressed (touch screens): where a host shows its own menu
    * for the node (the system's context menu on iOS, with
    * `CanvasNodePreview` lifted from `frame`), and its own feedback (a
@@ -275,7 +282,7 @@ const CAMERA_ANIM_DURATION_MS = 300;
  * break rendering). Content changes flow through React reconciliation via
  * useMemo/useLayoutEffect on the content prop.
  */
-export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', onNodeLongPress, onNodeContextMenu, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
+export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
   // `useWindowDimensions` returns the whole application window — on desktop
   // that includes the sidebar pane that sits to the left of the canvas
   // viewport. Computing "centre" against full-window dimensions lands the
@@ -998,6 +1005,28 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     const frame = {x: node.x * s + translateX.value, y: node.y * s + translateY.value, width: node.width * s, height: node.height * s};
     return {at: {x, y}, frame, contents: nodeContents(node, canvasState), viewport: {width: viewportWidth, height: viewportHeight}};
   }, [canvasState, translateX, translateY, scale, viewportWidth, viewportHeight]);
+  // A tap on a picture that waits to be loaded asks for it: beside the tap
+  // that selects, in a canvas that can be edited, and by itself in one that can't.
+  const askFor = useCallback((x: number, y: number) => {
+    if (!canvasState) return;
+    const hit = cardAt(canvasState, (x - translateX.value) / scale.value, (y - translateY.value) / scale.value);
+    const url = hit?.type === 'file' ? waitingFor(hit, remoteImages) : null;
+    const press = hit && url ? pressOn(hit, x, y) : null;
+    if (url && press) void remoteImages?.ask?.(url, press.frame, webPictures(canvasState.document));
+  }, [canvasState, translateX, translateY, scale, pressOn, remoteImages]);
+  const asks = useMemo(() => !!remoteImages?.ask && allNodes.some(n => n.type === 'file' && waitingFor(n, remoteImages) !== null), [allNodes, remoteImages]);
+  const askGesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .enabled(asks)
+        .maxDistance(DOUBLE_TAP_MAX_DISTANCE)
+        .maxDuration(LONG_PRESS_MS)
+        .onEnd((event, success) => {
+          'worklet';
+          if (success) scheduleOnRN(askFor, event.x, event.y);
+        }),
+    [asks, askFor],
+  );
   const {onLongPress} = editing;
   const revealAt = useCallback((x: number, y: number) => {
     if (onLongPress(x, y)) return;
@@ -1291,9 +1320,9 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   const {tapGesture: selectGesture, dragGesture, selection: selected} = editing;
   const gesture = useMemo(
     () => editable
-      ? Gesture.Simultaneous(pinchGesture, selectGesture, Gesture.Race(tapGesture, Gesture.Exclusive(dragGesture, panGesture), longPressGesture))
-      : Gesture.Simultaneous(pinchGesture, Gesture.Race(tapGesture, panGesture, longPressGesture)),
-    [editable, panGesture, pinchGesture, tapGesture, longPressGesture, selectGesture, dragGesture],
+      ? Gesture.Simultaneous(pinchGesture, selectGesture, askGesture, Gesture.Race(tapGesture, Gesture.Exclusive(dragGesture, panGesture), longPressGesture))
+      : Gesture.Simultaneous(pinchGesture, askGesture, Gesture.Race(tapGesture, panGesture, longPressGesture)),
+    [editable, panGesture, pinchGesture, tapGesture, longPressGesture, selectGesture, askGesture, dragGesture],
   );
 
   // Viewport culling: filter nodes/edges to those near the visible area.
@@ -1347,6 +1376,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             basePath={basePath}
             hoveredFileNodeId={hoveredFileNodeId}
             imageNames={imageNames}
+            remoteImages={remoteImages}
             revision={revision}
             selection={selection}
             onDrawn={editing.onDrawn}

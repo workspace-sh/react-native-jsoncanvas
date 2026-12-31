@@ -1,14 +1,7 @@
-import type {FileNode} from '../../core';
+import {isImageFile, type FileNode} from '../../core';
+import {waitingFor, waitingText, type RemoteImages} from './remoteImages';
 
-/**
- * File types whose content is the image itself, so the filename adds nothing
- * a viewer can't already see.
- */
-const IMAGE_RE = /\.(png|jpg|jpeg|gif|svg|webp|bmp|ico)$/i;
-
-export function isImageFile(file: string): boolean {
-  return IMAGE_RE.test(file);
-}
+export {isImageFile};
 
 /**
  * Whether an image file node shows its file name in the card (`'always'`) or
@@ -35,4 +28,17 @@ export type ImageNames = 'onReveal' | 'always';
 export function hasInlineLabel(node: FileNode, imageNames: ImageNames = 'onReveal'): boolean {
   if (!isImageFile(node.file)) return true;
   return imageNames === 'always';
+}
+
+/**
+ * What's written in a file node's card, for both renderers: its name, under
+ * its image or in the middle of a card with nothing else in it; or, for an
+ * image on the web that waits to be loaded, what a tap does and the site it's
+ * from. Null when nothing is.
+ */
+export function cardLabel(node: FileNode, imageNames: ImageNames, remoteImages: RemoteImages | undefined): {name: string; detail?: string; centred: boolean} | null {
+  const url = waitingFor(node, remoteImages);
+  if (url !== null) return {...waitingText(url, remoteImages), centred: true};
+  if (!hasInlineLabel(node, imageNames)) return null;
+  return {name: node.file.split('/').pop() ?? node.file, detail: node.subpath, centred: !isImageFile(node.file)};
 }

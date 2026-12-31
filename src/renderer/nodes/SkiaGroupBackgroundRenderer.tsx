@@ -1,18 +1,16 @@
 import React, {memo} from 'react';
 import {Image, useImage, rrect, rect} from 'react-native-skia';
 import type {GroupNode} from '../../core';
+import {pictureUri, type RemoteImages} from '../utils/remoteImages';
 
 interface Props {
   node: GroupNode;
+  basePath?: string;
+  remoteImages?: RemoteImages;
 }
 
-function SkiaGroupBackgroundRendererView({node}: Props) {
-  if (!node.background) return null;
-
-  const uri = node.background.startsWith('/')
-    ? `file://${node.background}`
-    : node.background;
-  const image = useImage(uri);
+function SkiaGroupBackgroundRendererView({node, basePath, remoteImages}: Props) {
+  const image = useImage(pictureUri(node, basePath, remoteImages));
 
   if (!image) return null;
 
