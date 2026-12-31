@@ -1,0 +1,533 @@
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Platform} from 'react-native';
+import {Gesture} from 'react-native-gesture-handler';
+import {useFrameCallback, useSharedValue, withTiming, type SharedValue} from 'react-native-reanimated';
+import {scheduleOnRN} from 'react-native-worklets';
+import {
+  addCard,
+  addTextCard,
+  changeCard,
+  duplicate,
+  freePlace,
+  moveBy, nameGroup,
+  movesWith,
+  NEW_CARD_SIZE,
+  NEW_TEXT_CARD,
+  resizedBy,
+  setFrame,
+  writeText,
+  type CanvasNode,
+  type CanvasState,
+  type Rect,
+  type ResizeHandle,
+  type TextNode,
+} from '../../core';
+import {textCardHeight} from '../textCardHeight';
+import {edgeScroll, grabAt, revealCamera, selectableAt, writingCamera} from './hits';
+import {frameOf, setFrameValues, type CanvasEditingState, type CanvasEditor, type CanvasFeedback, type Lifting} from './types';
+import type {useCanvasDocument} from './useCanvasDocument';
+
+/** A second tap this soon after the one that selected a card is a double-tap: it zooms (RNGH's own wait between taps). */
+const DOUBLE_TAP_MS = 500;
+/** Typing is handed to the host this long after the last letter, and as it ends. */
+const HAND_OUT_MS = 300;
+
+/** What a text being written is known by: the card, and where the canvas was before. */
+export interface Writing {
+  nodeId: string;
+  /** Where the camera goes for it, and stays while it's written in. */
+  at: {tx: number; ty: number; s: number};
+  /** The text the writing began with. */
+  text: string;
+  /** The card as it is written in: it grows with its text. */
+  card: TextNode;
+  /** The camera has arrived and the editor can be seen. */
+  shown: boolean;
+}
+
+interface Session {
+  nodeId: string;
+  card: TextNode;
+  text: string;
+  /** The card's text in the document when this was last written there: anything else there since is another device's. */
+  base: string;
+  isNew: boolean;
+  back: {tx: number; ty: number; s: number};
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Ended: the version of the document that has it, waited for before the editor goes. */
+  endedAt: number | null;
+}
+
+interface Options {
+  editable: boolean;
+  doc: ReturnType<typeof useCanvasDocument>;
+  camera: {translateX: SharedValue<number>; translateY: SharedValue<number>; scale: SharedValue<number>};
+  viewport: {width: number; height: number};
+  /** As far out as the canvas goes. */
+  minScale: number;
+  /** What the host's bars cover at the top and bottom, in points. */
+  insets: {top: number; bottom: number};
+  animateCamera: (tx: number, ty: number, s: number, done?: () => void) => void;
+  /** The camera is the reader's from here (no fit re-applied on a resize). */
+  cameraMoved: () => void;
+  onEditingChange?: (state: CanvasEditingState) => void;
+  onFeedback?: (what: CanvasFeedback) => void;
+}
+
+const stepOf = (nodeId: string): string => `write ${nodeId}`;
+
+/** Selecting, moving, resizing and writing cards, and the gestures for it. Everything it changes goes through `doc`. */
+export function useCanvasEditing({editable, doc, camera, viewport, minScale, insets, animateCamera, cameraMoved, onEditingChange, onFeedback}: Options) {
+  const {document, current, handOut, draw} = doc;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [writing, setWriting] = useState<Writing | null>(null);
+  const session = useRef<Session | null>(null);
+
+  // ---------- What the drawing and the gestures share ----------
+
+  const x = useSharedValue(0);
+  const y = useSharedValue(0);
+  const width = useSharedValue(0);
+  const height = useSharedValue(0);
+  const until = useSharedValue(-1);
+  const held = useSharedValue(0);
+  const resizeTo = useRef<((frame: Rect) => void) | null>(null);
+  const lifting = useMemo<Lifting>(() => ({frame: {x, y, width, height}, until, held, resizeTo}), [x, y, width, height, until, held]);
+  /** A card is selected and can be grabbed. */
+  const grabbable = useSharedValue(false);
+
+  const selected = useMemo<CanvasNode | null>(
+    () => (selectedId !== null ? document?.nodes?.find(n => n.id === selectedId) ?? null : null),
+    [document, selectedId],
+  );
+  /** The selected card, then what moves with it. */
+  const selectedIds = useMemo<string[]>(() => {
+    const state = current();
+    // `selected` is a new object whenever the card is; what's in a group changes with the document.
+    return document && state && selected ? movesWith(state, selected.id).map(n => n.id) : [];
+  }, [current, document, selected]);
+  const ids = useStable(selectedIds);
+
+  const canGrab = editable && selected !== null && writing === null;
+  useEffect(() => {
+    grabbable.value = canGrab;
+  }, [canGrab, grabbable]);
+  /** A finger has the card: the document's place for it waits. */
+  const holding = useRef(false);
+  useEffect(() => {
+    if (selected && !holding.current) setFrameValues(lifting.frame, selected);
+  }, [selected, lifting]);
+  // The canvas can stop being editable, or be another one, with a card selected.
+  const {opened} = doc;
+  useEffect(() => {
+    setSelectedId(null);
+  }, [opened, editable]);
+
+  // ---------- Changes ----------
+
+  const feedback = useRef(onFeedback);
+  feedback.current = onFeedback;
+
+  /** Change the canvas: drawn, and handed to the host. The version it will be drawn as, or null when nothing changed. */
+  const change = useCallback((what: (state: CanvasState) => void): number | null => {
+    const state = current();
+    if (!state || !editable) return null;
+    const before = state.document;
+    what(state);
+    const after = state.document;
+    const same = <T,>(a: T[] | undefined, b: T[] | undefined) => a?.length === b?.length && (a ?? []).every((item, i) => item === b![i]);
+    if (same(before.nodes, after.nodes) && same(before.edges, after.edges)) return null;
+    cameraMoved();
+    const revision = draw();
+    handOut();
+    return revision;
+  }, [current, editable, draw, handOut, cameraMoved]);
+
+  const select = useCallback((nodeId: string | null) => {
+    if (!editable) return;
+    until.value = -1;
+    setSelectedId(nodeId);
+    if (nodeId !== null) feedback.current?.('select');
+  }, [editable, until]);
+
+  // ---------- Writing ----------
+
+  const viewRef = useRef({viewport, insets});
+  viewRef.current = {viewport, insets};
+
+  /** Where the camera shows all of a card from, if it doesn't from `from`. */
+  const revealed = useCallback((card: Rect, from: {tx: number; ty: number; s: number}) => {
+    const {viewport: v, insets: i} = viewRef.current;
+    return revealCamera(card, from, {width: v.width, top: i.top, bottom: v.height - i.bottom}, minScale);
+  }, [minScale]);
+  /** A card just made is seen, wherever there was room for it. */
+  const reveal = useCallback((nodeId: string) => {
+    const card = current()?.getNode(nodeId);
+    const to = card && revealed(card, {tx: camera.translateX.value, ty: camera.translateY.value, s: camera.scale.value});
+    if (to) animateCamera(to.tx, to.ty, to.s);
+  }, [current, revealed, camera, animateCamera]);
+
+  /** The text as it's written so far, into the document. */
+  const keepText = useCallback(() => {
+    const s = session.current;
+    const state = current();
+    if (!s || !state) return;
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = null;
+    if (s.text === s.base) return;
+    const there = state.getNode(s.nodeId);
+    const needed = textCardHeight(s.text, s.card.width);
+    if (there?.type === 'text' && there.text === s.base) {
+      writeText(state, s.nodeId, s.text, needed, stepOf(s.nodeId));
+    } else if (!there) {
+      // Deleted on another device while it was written in: what's written stays.
+      state.transact(() => state.addNode({...s.card, text: s.text, height: Math.max(s.card.height, needed)}), stepOf(s.nodeId));
+    } else {
+      // Changed on another device while it was written in: both are kept, this one beside it.
+      const size = {width: s.card.width, height: Math.max(NEW_TEXT_CARD.height, needed)};
+      const place = freePlace(state, {x: s.card.x + size.width / 2, y: there.y + there.height + 20 + size.height / 2}, size);
+      s.nodeId = addTextCard(state, place, s.text, stepOf);
+    }
+    s.base = s.text;
+    const now = state.getNode(s.nodeId);
+    if (now?.type === 'text') s.card = now;
+  }, [current]);
+
+  const beginWriting = useCallback((nodeId: string, isNew: boolean) => {
+    const node = current()?.getNode(nodeId);
+    if (!editable || node?.type !== 'text' || session.current) return;
+    const back = {tx: camera.translateX.value, ty: camera.translateY.value, s: camera.scale.value};
+    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, timer: null, endedAt: null};
+    setSelectedId(nodeId);
+    const {viewport: v, insets: i} = viewRef.current;
+    // The keyboard is about half of a phone upright; the editor keeps to what it leaves.
+    const to = writingCamera(node, {width: v.width, top: i.top, bottom: v.height * 0.55});
+    setWriting({nodeId, text: node.text, card: node, at: to, shown: false});
+    cameraMoved();
+    animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w ? {...w, shown: true} : w)));
+  }, [current, editable, camera, animateCamera, cameraMoved]);
+
+  const onChangeText = useCallback((text: string) => {
+    const s = session.current;
+    if (!s || s.endedAt !== null) return;
+    s.text = text;
+    const needed = textCardHeight(text, s.card.width);
+    setWriting(w => (w && needed > w.card.height ? {...w, card: {...w.card, height: needed}} : w));
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = setTimeout(() => {
+      keepText();
+      // A new card is nothing to save until something's in it.
+      if (!(s.isNew && s.text.trim() === '')) handOut();
+    }, HAND_OUT_MS);
+  }, [keepText, handOut]);
+
+  const finishWriting = useCallback(() => {
+    const s = session.current;
+    if (!s || s.endedAt !== null) return;
+    keepText();
+    const state = current();
+    if (state && s.isNew && s.text.trim() === '') {
+      if (!state.forget(stepOf(s.nodeId))) state.removeNode(s.nodeId);
+      setSelectedId(null);
+    } else {
+      setSelectedId(s.nodeId);
+    }
+    s.endedAt = draw();
+    handOut();
+  }, [current, keepText, draw, handOut]);
+
+  /** The recording drawn is of this version: an editor that has ended goes, now what it wrote is drawn under it. */
+  const onDrawn = useCallback((revision: number) => {
+    const s = session.current;
+    if (!s || s.endedAt === null || revision < s.endedAt) return;
+    session.current = null;
+    setWriting(null);
+    // Back to where it was, and on to the card if that was somewhere else: a new one, or one that grew.
+    const card = current()?.getNode(s.nodeId);
+    const {tx, ty, s: scale} = (card && revealed(card, s.back)) ?? s.back;
+    animateCamera(tx, ty, scale);
+  }, [current, revealed, animateCamera]);
+
+  // What's typed isn't lost with the canvas: the host is given it as this goes.
+  const finishing = useRef(finishWriting);
+  finishing.current = finishWriting;
+  useEffect(() => () => finishing.current(), []);
+
+  // ---------- Adding, and the host's controls ----------
+
+  /** The middle of what's on screen, between the bars, on the canvas. */
+  const middle = useCallback(() => {
+    const {viewport: v, insets: i} = viewRef.current;
+    return {
+      x: (v.width / 2 - camera.translateX.value) / camera.scale.value,
+      y: (i.top + (v.height - i.top - i.bottom) / 2 - camera.translateY.value) / camera.scale.value,
+    };
+  }, [camera]);
+
+  /** A new card at a point on screen (its text starts there), or where there's room in the middle. */
+  const addAt = useCallback((at: {x: number; y: number} | null) => {
+    const state = current();
+    if (!state || !editable || session.current) return;
+    const s = camera.scale.value;
+    const world = (px: number, py: number) => ({x: (px - camera.translateX.value) / s, y: (py - camera.translateY.value) / s});
+    const frame = at
+      ? {...world(at.x, at.y), ...NEW_TEXT_CARD}
+      : freePlace(state, middle(), NEW_TEXT_CARD);
+    if (at) {
+      frame.x -= 24;
+      frame.y -= NEW_TEXT_CARD.height / 2;
+    }
+    const id = addTextCard(state, frame, '', stepOf);
+    draw();
+    feedback.current?.('add');
+    beginWriting(id, true);
+  }, [current, editable, camera, middle, draw, beginWriting]);
+
+  const editor = useMemo<CanvasEditor>(() => {
+    const the = (nodeId: string | undefined) => nodeId ?? selectedRef.current;
+    return {
+      addTextCard: () => addAt(null),
+      add: (card, size = NEW_CARD_SIZE[card.type]) => {
+        let made: string | null = null;
+        change(state => {
+          made = addCard(state, freePlace(state, middle(), size), card);
+        });
+        if (made === null) return;
+        feedback.current?.('add');
+        setSelectedId(made);
+        reveal(made);
+      },
+      change: (nodeId, to) => {
+        change(state => changeCard(state, nodeId, to));
+        setSelectedId(nodeId);
+      },
+      name: (nodeId, name) => {
+        change(state => nameGroup(state, nodeId, name));
+      },
+      write: nodeId => {
+        const id = the(nodeId);
+        if (id !== null) beginWriting(id, false);
+      },
+      finishWriting,
+      duplicate: nodeId => {
+        const id = the(nodeId);
+        if (id === null) return;
+        let copy: string | null = null;
+        change(state => {
+          copy = duplicate(state, id);
+        });
+        if (copy === null) return;
+        setSelectedId(copy);
+        reveal(copy);
+      },
+      remove: nodeId => {
+        const id = the(nodeId);
+        if (id === null) return;
+        change(state => state.removeNode(id));
+        setSelectedId(now => (now === id ? null : now));
+      },
+      select,
+      // While a card is written in, undo is its editor's own.
+      undo: () => {
+        if (!session.current) change(state => state.undo());
+      },
+      redo: () => {
+        if (!session.current) change(state => state.redo());
+      },
+    };
+  }, [addAt, middle, beginWriting, finishWriting, change, select, reveal]);
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selected?.id ?? null;
+
+  const history = current()?.history;
+  const canUndo = history?.canUndo ?? false;
+  const canRedo = history?.canRedo ?? false;
+  const isWriting = writing !== null;
+  const tell = useRef(onEditingChange);
+  tell.current = onEditingChange;
+  useEffect(() => {
+    if (editable) tell.current?.({selected, writing: isWriting, canUndo, canRedo});
+  }, [editable, selected, isWriting, canUndo, canRedo]);
+
+  // ---------- Taps ----------
+
+  const lastTap = useRef({at: -Infinity, selected: null as string | null});
+  const onTap = useCallback((px: number, py: number) => {
+    const state = current();
+    if (!state || session.current) return;
+    const now = Date.now();
+    const second = now - lastTap.current.at < DOUBLE_TAP_MS;
+    const before = lastTap.current.selected;
+    lastTap.current = {at: second ? -Infinity : now, selected: null};
+    const s = camera.scale.value;
+    const hit = selectableAt(state, (px - camera.translateX.value) / s, (py - camera.translateY.value) / s, s);
+    if (hit && hit.id === selectedRef.current) {
+      // The second tap of a double-tap that selected it: that's the zoom's.
+      if (second && before === hit.id) return;
+      if (hit.type === 'text') beginWriting(hit.id, false);
+      return;
+    }
+    lastTap.current.selected = hit?.id ?? null;
+    if (hit || selectedRef.current !== null) select(hit?.id ?? null);
+  }, [current, camera, beginWriting, select]);
+
+  const tapGesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .maxDistance(10)
+        .maxDuration(350)
+        .onEnd((event, success) => {
+          'worklet';
+          if (success) scheduleOnRN(onTap, event.x, event.y);
+        }),
+    [onTap],
+  );
+
+  /** A long press on nothing that has a menu: a new card there. True when it was taken. */
+  const onLongPress = useCallback((px: number, py: number): boolean => {
+    const state = current();
+    if (!editable || !state) return false;
+    const s = camera.scale.value;
+    if (selectableAt(state, (px - camera.translateX.value) / s, (py - camera.translateY.value) / s, s)) return false;
+    addAt({x: px, y: py});
+    return true;
+  }, [current, editable, camera, addAt]);
+
+  // ---------- Dragging the card and its corners ----------
+
+  const grabbed = useSharedValue<'move' | ResizeHandle | null>(null);
+  /** What the finger came down on: by the time the drag is known to be one, it's been moved off a corner. */
+  const under = useSharedValue<'move' | ResizeHandle | null>(null);
+  const start = useSharedValue({x: 0, y: 0, width: 0, height: 0, tx: 0, ty: 0});
+  const finger = useSharedValue({x: 0, y: 0, dx: 0, dy: 0});
+  const resizing = useRef<Rect | null>(null);
+
+  const onGrab = useCallback(() => {
+    holding.current = true;
+    resizing.current = null;
+    feedback.current?.('lift');
+  }, []);
+  const onResize = useCallback((handle: ResizeHandle, dx: number, dy: number) => {
+    const node = selectedRef.current !== null ? current()?.getNode(selectedRef.current) : undefined;
+    if (!node || !holding.current) return;
+    const to = resizedBy(node, handle, dx, dy);
+    resizing.current = to;
+    resizeTo.current?.(to);
+  }, [current]);
+  const onDrop = useCallback((moved: Rect | null) => {
+    holding.current = false;
+    const id = selectedRef.current;
+    const node = id !== null ? current()?.getNode(id) : undefined;
+    const to = moved ?? resizing.current;
+    const revision = node && to
+      ? change(state => (moved ? moveBy(state, node.id, moved.x - node.x, moved.y - node.y) : setFrame(state, node.id, to)))
+      : null;
+    // Lifted until the recording has it; nothing changed, back in its place at once.
+    until.value = revision ?? -1;
+    if (revision === null && node) {
+      resizeTo.current?.(node);
+      setFrameValues(lifting.frame, node);
+    }
+  }, [current, change, until, lifting]);
+
+  const follow = useCallback(() => {
+    'worklet';
+    const what = grabbed.value;
+    if (what === null) return;
+    const s = camera.scale.value;
+    const from = start.value;
+    // How far the finger is over the canvas: what it moved, less what the canvas moved under it.
+    const dx = (finger.value.dx - (camera.translateX.value - from.tx)) / s;
+    const dy = (finger.value.dy - (camera.translateY.value - from.ty)) / s;
+    if (what === 'move') {
+      x.value = from.x + dx;
+      y.value = from.y + dy;
+    } else {
+      scheduleOnRN(onResize, what, dx, dy);
+    }
+  }, [grabbed, camera, start, finger, x, y, onResize]);
+
+  const {top, bottom} = insets;
+  const dragGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .minDistance(3)
+        .maxPointers(1)
+        .onTouchesDown((event, manager) => {
+          'worklet';
+          const touch = event.allTouches[0];
+          if (!grabbable.value || !touch || event.numberOfTouches > 1) {
+            // Not on the selected card: the canvas's own gestures go on at once.
+            if (grabbed.value === null) manager.fail();
+            return;
+          }
+          const s = camera.scale.value;
+          const card = {x: x.value * s + camera.translateX.value, y: y.value * s + camera.translateY.value, width: width.value * s, height: height.value * s};
+          under.value = grabAt(card, touch.x, touch.y);
+          if (under.value === null) manager.fail();
+        })
+        .onStart(() => {
+          'worklet';
+          grabbed.value = under.value ?? 'move';
+          start.value = {...frameOf(lifting.frame), tx: camera.translateX.value, ty: camera.translateY.value};
+          until.value = Infinity;
+          held.value = Platform.OS === 'macos' ? 1 : withTiming(1, {duration: 150});
+          scheduleOnRN(onGrab);
+        })
+        .onUpdate(event => {
+          'worklet';
+          finger.value = {x: event.x, y: event.y, dx: event.translationX, dy: event.translationY};
+          follow();
+        })
+        .onEnd(event => {
+          'worklet';
+          // Where the finger was let go: a quick drag can end past the last move heard of.
+          finger.value = {x: event.x, y: event.y, dx: event.translationX, dy: event.translationY};
+          follow();
+        })
+        .onFinalize(() => {
+          'worklet';
+          const what = grabbed.value;
+          if (what === null) return;
+          grabbed.value = null;
+          held.value = Platform.OS === 'macos' ? 0 : withTiming(0, {duration: 150});
+          // Taken over by the system too (a call, a swipe): what the finger did still counts.
+          scheduleOnRN(onDrop, what === 'move' ? frameOf(lifting.frame) : null);
+        }),
+    [grabbable, grabbed, under, camera, x, y, width, height, start, finger, until, held, lifting, follow, onGrab, onDrop],
+  );
+
+  // A card held at the edge of the screen: the canvas moves along under it.
+  const scroll = useFrameCallback(info => {
+    'worklet';
+    if (grabbed.value === null) return;
+    const ms = Math.min(50, info.timeSincePreviousFrame ?? 16);
+    const dx = edgeScroll(finger.value.x, 0, viewport.width, ms);
+    const dy = edgeScroll(finger.value.y, top, viewport.height - bottom, ms);
+    if (dx === 0 && dy === 0) return;
+    camera.translateX.value += dx;
+    camera.translateY.value += dy;
+    follow();
+  }, false);
+  useEffect(() => {
+    scroll.setActive(canGrab);
+  }, [canGrab, scroll]);
+
+  return {
+    selection: selected && editable ? {ids, lifting, writing: isWriting} : null,
+    writing,
+    onChangeText,
+    onDrawn,
+    onLongPress,
+    editor,
+    tapGesture,
+    dragGesture,
+  };
+}
+
+/** `next`, or the list before when it holds the same strings. */
+function useStable(next: string[]): string[] {
+  const kept = useRef(next);
+  if (kept.current.length !== next.length || next.some((id, i) => id !== kept.current[i])) kept.current = next;
+  return kept.current;
+}

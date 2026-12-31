@@ -1,8 +1,16 @@
 import type {CanvasNode, CanvasEdge, CanvasColor, GroupBackgroundStyle} from './types';
 
+/** A line and its place in the document's list. */
+export interface PlacedEdge {
+  edge: CanvasEdge;
+  index: number;
+}
+
 export type Operation =
-  | {type: 'addNode'; node: CanvasNode}
-  | {type: 'removeNode'; nodeId: string; node: CanvasNode}
+  // `index` is the node's place in the list (its stacking order); absent, on
+  // top. `edges` are the lines that go and come back with it.
+  | {type: 'addNode'; node: CanvasNode; index?: number; edges?: PlacedEdge[]}
+  | {type: 'removeNode'; nodeId: string; node: CanvasNode; index?: number; edges?: PlacedEdge[]}
   | {type: 'moveNode'; nodeId: string; x: number; y: number; prevX: number; prevY: number}
   | {
       type: 'resizeNode';
@@ -12,8 +20,11 @@ export type Operation =
       prevWidth: number;
       prevHeight: number;
     }
-  | {type: 'addEdge'; edge: CanvasEdge}
-  | {type: 'removeEdge'; edgeId: string; edge: CanvasEdge}
+  | {type: 'addEdge'; edge: CanvasEdge; index?: number}
+  | {type: 'removeEdge'; edgeId: string; edge: CanvasEdge; index?: number}
+  // Several changes that are one step to undo: a card resized from its top
+  // left corner (moved and resized), a group moved with what's in it.
+  | {type: 'batch'; ops: Operation[]}
   // Per-field update variants. Each carries the new value and the prev value
   // for invertOperation. Replaces the old `updateNodeContent` / `Partial<T>`
   // shape that didn't translate cleanly to a Rust enum over JSI/wasm-bindgen.
@@ -63,9 +74,11 @@ export type Operation =
 export function invertOperation(op: Operation): Operation {
   switch (op.type) {
     case 'addNode':
-      return {type: 'removeNode', nodeId: op.node.id, node: op.node};
+      return {type: 'removeNode', nodeId: op.node.id, node: op.node, index: op.index, edges: op.edges};
     case 'removeNode':
-      return {type: 'addNode', node: op.node};
+      return {type: 'addNode', node: op.node, index: op.index, edges: op.edges};
+    case 'batch':
+      return {type: 'batch', ops: op.ops.map(invertOperation).reverse()};
     case 'moveNode':
       return {
         type: 'moveNode',
@@ -85,9 +98,9 @@ export function invertOperation(op: Operation): Operation {
         prevHeight: op.height,
       };
     case 'addEdge':
-      return {type: 'removeEdge', edgeId: op.edge.id, edge: op.edge};
+      return {type: 'removeEdge', edgeId: op.edge.id, edge: op.edge, index: op.index};
     case 'removeEdge':
-      return {type: 'addEdge', edge: op.edge};
+      return {type: 'addEdge', edge: op.edge, index: op.index};
     case 'updateNodeColor':
       return {
         type: 'updateNodeColor',
@@ -140,6 +153,23 @@ export function invertOperation(op: Operation): Operation {
 // Value-oriented history: stacks only, no callbacks crossing the boundary.
 // Callers apply ops themselves; the history just tracks what can be un/redone.
 // Shape chosen to translate cleanly to a future Rust core over JSI/wasm-bindgen.
+/**
+ * A step's changes with those that only led to a later one left out: a text
+ * written letter by letter is the text before and the text after, not one
+ * change for each letter.
+ */
+export function joinOperations(ops: Operation[]): Operation[] {
+  const out: Operation[] = [];
+  for (const op of ops) {
+    const at = out.findIndex(o => o.type === op.type && 'nodeId' in o && 'nodeId' in op && o.nodeId === op.nodeId);
+    const before = out[at];
+    if (before?.type === 'updateTextNodeText' && op.type === 'updateTextNodeText') out[at] = {...before, text: op.text};
+    else if (before?.type === 'resizeNode' && op.type === 'resizeNode') out[at] = {...before, width: op.width, height: op.height};
+    else out.push(op);
+  }
+  return out;
+}
+
 export interface CanvasCommandHistory {
   /** Push a freshly-executed op onto the undo stack and clear redo. */
   record(op: Operation): void;
@@ -147,6 +177,8 @@ export interface CanvasCommandHistory {
   undo(): Operation | undefined;
   /** Pop the most recent op from redo and move it back to undo; caller applies it. */
   redo(): Operation | undefined;
+  /** The most recent op, taken off as if it had never been; caller inverts and applies it, or records what replaces it. */
+  drop(): Operation | undefined;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -173,6 +205,10 @@ export function createCommandHistory(): CanvasCommandHistory {
       if (!op) return undefined;
       undoStack.push(op);
       return op;
+    },
+
+    drop(): Operation | undefined {
+      return undoStack.pop();
     },
 
     get canUndo(): boolean {

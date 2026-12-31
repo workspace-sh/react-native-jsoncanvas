@@ -1,8 +1,8 @@
-import React, {useMemo} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {StyleSheet, type ViewStyle} from 'react-native';
-import {Canvas, Group, Picture, processTransform3d, type SkPicture} from 'react-native-skia';
-import {useDerivedValue, type SharedValue} from 'react-native-reanimated';
-import type {CanvasEdge, CanvasNode, TextNode, LinkNode, FileNode, GroupNode} from '../core';
+import {Canvas, createPicture, Group, Picture, processTransform3d, type SkPicture} from 'react-native-skia';
+import {useDerivedValue, useSharedValue, type SharedValue} from 'react-native-reanimated';
+import type {CanvasEdge, CanvasNode, TextNode, LinkNode, FileNode, GroupNode, Rect} from '../core';
 import {hasCssClasses, enrichNodes, type EnrichedNode} from './extensions/cssclasses';
 import {EdgeRenderer} from './edges/EdgeRenderer';
 import {SkiaCardRenderer} from './nodes/SkiaCardRenderer';
@@ -17,6 +17,8 @@ import type {ColorScheme} from './theme';
 import {useCanvasPicture} from './useCanvasPicture';
 import type {ImageNames} from './utils/fileNodeLabel';
 import {devFlags} from './devFlags';
+import {LiftedCard, LiftedLine, SelectionOutline, type LiftedDrawing} from './editing/LiftedCard';
+import {setFrameValues, type Lifting} from './editing/types';
 
 // Module-level: matches any file ending in `.svg` (case-insensitive). Stable
 // across renders, so it doesn't need to be in any useMemo dep array.
@@ -30,6 +32,13 @@ const NONE: never[] = [];
  * drawing thousands of such glyph runs was most of a zoomed-out frame.
  */
 const OVERVIEW_SCALE = 0.1;
+
+let nothing: SkPicture | null = null;
+/** A picture of nothing, for a `<Picture>` that has nothing to show yet. */
+function emptyPicture(): SkPicture {
+  nothing ??= createPicture(() => {}, {x: 0, y: 0, width: 1, height: 1});
+  return nothing;
+}
 
 interface CameraValues {
   translateX: SharedValue<number>;
@@ -64,6 +73,19 @@ interface SkiaCanvasLayerProps {
   hoveredFileNodeId?: string | null;
   /** Whether image names show in their cards or only when revealed (CanvasView's `imageNames`). */
   imageNames?: ImageNames;
+  /** Which version of the document `pictureNodes` is, in a canvas that can be edited. */
+  revision?: number;
+  /** The selected card, if there is one: outlined, and lifted out of the recorded canvas while it's dragged. */
+  selection?: {
+    /** The card, then what moves with it (what's in a group). */
+    ids: readonly string[];
+    lifting: Lifting;
+    tint: string;
+    /** Not while it's written in: the editor covers it. */
+    outlined: boolean;
+  } | null;
+  /** The recording now drawn is of this version of the document. */
+  onDrawn?: (revision: number) => void;
 }
 
 function useCameraMatrix(camera: CameraValues) {
@@ -95,6 +117,9 @@ export function SkiaCanvasLayer({
   basePath,
   hoveredFileNodeId = null,
   imageNames = 'onReveal',
+  revision = 0,
+  selection = null,
+  onDrawn,
 }: SkiaCanvasLayerProps) {
   const matrix = useCameraMatrix(camera);
 
@@ -109,7 +134,16 @@ export function SkiaCanvasLayer({
     () => hasCssClasses(pictureNodes) ? enrichNodes(pictureNodes) : pictureNodes as EnrichedNode[],
     [pictureNodes],
   );
-  const picture = useCanvasPicture({allNodes: enrichedPictureNodes as CanvasNode[], edges: pictureEdges, nodeMap: nodes, colorScheme, basePath, imageNames});
+  const selectedIds = selection?.ids;
+  const lifted = useMemo(() => (selectedIds && selectedIds.length > 0 ? new Set(selectedIds) : null), [selectedIds]);
+  const {pictures: picture, rest, recordNodes} = useCanvasPicture(
+    {allNodes: enrichedPictureNodes as CanvasNode[], edges: pictureEdges, nodeMap: nodes, colorScheme, basePath, imageNames, revision},
+    lifted,
+  );
+  const drawnRevision = picture?.revision;
+  useEffect(() => {
+    if (drawnRevision !== undefined) onDrawn?.(drawnRevision);
+  }, [drawnRevision, onDrawn]);
 
   // Once recorded, the canvas is drawn from the Picture (replayed on the UI
   // thread) at every zoom, and the live tree holds only what the Picture
@@ -120,11 +154,29 @@ export function SkiaCanvasLayer({
   // Picture draws the same thing, pixel for pixel. Until it's recorded, and
   // with `devFlags.enablePictureRecording` off, the live tree draws it all.
   const showPicture = devFlags.enablePictureRecording && picture != null;
+  // A lifted card is drawn on its own over the rest of the canvas from the
+  // moment it's grabbed until a recording that has where it was put
+  // (`Lifting.until`). Until the rest is recorded, over the whole canvas.
+  const until = selection?.lifting.until;
+  const restNow = rest && selectedIds && rest.of === selectedIds.join(' ') ? rest : null;
+  const isLifted = useDerivedValue<number>(() => {
+    'worklet';
+    return picture != null && until !== undefined && picture.revision < until.value ? 1 : 0;
+  }, [picture, until]);
   const shownPicture = useDerivedValue(() => {
     'worklet';
     if (!picture) return null;
+    if (isLifted.value === 1 && restNow) return restNow.under;
     return camera.scale.value < OVERVIEW_SCALE ? picture.overview : picture.full;
-  }, [picture]);
+  }, [picture, restNow]);
+  const none = emptyPicture();
+  const overPicture = useDerivedValue(() => {
+    'worklet';
+    if (isLifted.value === 0 || !restNow) return none;
+    return camera.scale.value < OVERVIEW_SCALE ? restNow.overOverview : restNow.over;
+  }, [restNow, none]);
+
+  const lift = useLift(selection?.ids, selection?.lifting, enrichedPictureNodes as CanvasNode[], pictureEdges, recordNodes);
 
   const resolvedEdges = useMemo(() => {
     if (showPicture) return NONE;
@@ -172,8 +224,8 @@ export function SkiaCanvasLayer({
   // Split file nodes: rasters go in the live tree below the Picture,
   // SVGs render above the Picture for vector fidelity at any zoom.
   const svgFileNodes = useMemo(
-    () => fileNodes.filter(n => SVG_RE.test(n.file)),
-    [fileNodes],
+    () => fileNodes.filter(n => SVG_RE.test(n.file) && !lifted?.has(n.id)),
+    [fileNodes, lifted],
   );
   const nonSvgFileNodes = useMemo(
     () => (showPicture ? NONE : fileNodes.filter(n => !SVG_RE.test(n.file))),
@@ -290,6 +342,11 @@ export function SkiaCanvasLayer({
         ))}
         {/* --- The recorded Picture: everything but SVGs and the hover chip --- */}
         {showPicture && <Picture picture={shownPicture as SharedValue<SkPicture>} />}
+        {/* --- A lifted card's lines, then the canvas over them (nothing, with no card lifted) --- */}
+        {showPicture && selection && lift.lines.map(line => (
+          <LiftedLine key={line.edge.id} {...line} frame={selection.lifting.frame} shown={isLifted} />
+        ))}
+        {showPicture && selection && <Picture picture={overPicture} />}
         {/* --- Live SVG content (above Picture for vector fidelity at any zoom) --- */}
         {svgFileNodes.map(node => (
           <SkiaImageRenderer
@@ -301,6 +358,17 @@ export function SkiaCanvasLayer({
             imageNames={imageNames}
           />
         ))}
+        {/* --- The lifted card, over everything --- */}
+        {showPicture && selection && lift.lead && (
+          <LiftedCard node={lift.lead} frame={selection.lifting.frame} held={selection.lifting.held} shown={isLifted} drawing={lift.drawing} />
+        )}
+        {selection && lift.svgs.length > 0 && lift.lead && (
+          <Moved from={lift.lead} lifting={selection.lifting}>
+            {lift.svgs.map(node => (
+              <SkiaImageRenderer key={`img-${node.id}`} node={node} offsetX={0} offsetY={0} basePath={basePath} imageNames={imageNames} />
+            ))}
+          </Moved>
+        )}
         {/* --- Reveal chip (hover or long-press; topmost, live tree only, never recorded) --- */}
         {hoveredFileNode && (
           <SkiaFileRenderer
@@ -313,8 +381,79 @@ export function SkiaCanvasLayer({
           />
         )}
       </Group>
+      {selection && <SelectionOutline frame={selection.lifting.frame} camera={camera} tint={selection.tint} visible={selection.outlined} />}
     </Canvas>
   );
+}
+
+/** What the selected card's lift draws: the card and what moves with it recorded on their own, the lines to other cards, and its SVGs. */
+function useLift(
+  ids: readonly string[] | undefined,
+  lifting: Lifting | undefined,
+  allNodes: CanvasNode[],
+  allEdges: CanvasEdge[],
+  recordNodes: (nodes: CanvasNode[], edges: CanvasEdge[]) => SkPicture,
+) {
+  const drawing = useSharedValue<LiftedDrawing | null>(null);
+  const what = useMemo(() => {
+    const byId = new Map(allNodes.map(n => [n.id, n] as const));
+    const nodes = (ids ?? []).flatMap(id => byId.get(id) ?? []);
+    const lead = nodes[0] ?? null;
+    const moving = new Set(nodes.map(n => n.id));
+    const inside: CanvasEdge[] = [];
+    const lines: Array<{edge: CanvasEdge; other: Rect; fromLifted: boolean; within: Rect | null}> = [];
+    for (const edge of allEdges) {
+      const from = moving.has(edge.fromNode);
+      const to = moving.has(edge.toNode);
+      if (from && to) inside.push(edge);
+      else if ((from || to) && lead) {
+        const mine = byId.get(from ? edge.fromNode : edge.toNode)!;
+        const other = byId.get(from ? edge.toNode : edge.fromNode);
+        if (!other) continue;
+        lines.push({
+          edge,
+          other: {x: other.x, y: other.y, width: other.width, height: other.height},
+          fromLifted: from,
+          within: mine === lead ? null : {x: mine.x - lead.x, y: mine.y - lead.y, width: mine.width, height: mine.height},
+        });
+      }
+    }
+    return {nodes, lead, inside, lines};
+  }, [ids, allNodes, allEdges]);
+
+  // An SVG is drawn live, so a card with one is laid out here as it's resized.
+  const [resized, setResized] = useState<{id: string; frame: Rect} | null>(null);
+  const {nodes, lead, inside} = what;
+  useEffect(() => {
+    setResized(null);
+    drawing.value = lead ? {picture: recordNodes(nodes, inside), x: lead.x, y: lead.y} : null;
+    if (!lifting) return;
+    lifting.resizeTo.current = frame => {
+      if (!lead) return;
+      const at = {...lead, ...frame};
+      // The card and its outline together, in one frame.
+      drawing.value = {picture: recordNodes([at, ...nodes.slice(1)], inside), x: at.x, y: at.y};
+      setFrameValues(lifting.frame, frame);
+      if (lead.type === 'file' && SVG_RE.test(lead.file)) setResized({id: lead.id, frame});
+    };
+  }, [nodes, lead, inside, lifting, recordNodes, drawing]);
+
+  const svgs = useMemo(
+    () => nodes
+      .filter((n): n is FileNode => n.type === 'file' && SVG_RE.test(n.file))
+      .map(n => (resized?.id === n.id ? {...n, ...resized.frame} : n)),
+    [nodes, resized],
+  );
+  return {lead: resized && lead ? {...lead, ...resized.frame} : lead, lines: what.lines, svgs, drawing};
+}
+
+/** Its children, moved as far as the lifted card is from where the document has it. */
+function Moved({from, lifting, children}: {from: Rect; lifting: Lifting; children: React.ReactNode}) {
+  const transform = useDerivedValue(() => {
+    'worklet';
+    return [{translateX: lifting.frame.x.value - from.x}, {translateY: lifting.frame.y.value - from.y}];
+  }, [from.x, from.y]);
+  return <Group transform={transform}>{children}</Group>;
 }
 
 const styles = StyleSheet.create({
