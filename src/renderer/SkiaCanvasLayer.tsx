@@ -21,7 +21,8 @@ import type {ImageNames} from './utils/fileNodeLabel';
 import type {RemoteImages} from './utils/remoteImages';
 import {devFlags} from './devFlags';
 import {LiftedCard, LiftedLine, SelectionOutline, type LiftedDrawing} from './editing/LiftedCard';
-import {setFrameValues, type Lifting} from './editing/types';
+import {LineDrawing, LineOutline} from './editing/LineDrawing';
+import {setFrameValues, type Drawing, type Lifting} from './editing/types';
 
 // Module-level: matches any file ending in `.svg` (case-insensitive). Stable
 // across renders, so it doesn't need to be in any useMemo dep array.
@@ -85,10 +86,13 @@ interface SkiaCanvasLayerProps {
     /** The card, then what moves with it (what's in a group). */
     ids: readonly string[];
     lifting: Lifting;
+    drawing: Drawing;
     tint: string;
     /** Not while it's written in: the editor covers it. */
     outlined: boolean;
   } | null;
+  /** The selected line, and the cards it's between. */
+  selectedLine?: {edge: CanvasEdge; from: Rect; to: Rect; tint: string} | null;
   /** The recording now drawn is of this version of the document. */
   onDrawn?: (revision: number) => void;
 }
@@ -125,6 +129,7 @@ export function SkiaCanvasLayer({
   remoteImages,
   revision = 0,
   selection = null,
+  selectedLine = null,
   onDrawn,
 }: SkiaCanvasLayerProps) {
   const matrix = useCameraMatrix(camera);
@@ -402,7 +407,9 @@ export function SkiaCanvasLayer({
           />
         )}
       </Group>
-      {selection && <SelectionOutline frame={selection.lifting.frame} camera={camera} tint={selection.tint} visible={selection.outlined} />}
+      {selectedLine && <LineOutline {...selectedLine} camera={camera} />}
+      {selection && <LineDrawing drawing={selection.drawing} drawn={drawnRevision ?? -1} camera={camera} tint={selection.tint} />}
+      {selection && <SelectionOutline frame={selection.lifting.frame} drawing={selection.drawing} camera={camera} tint={selection.tint} visible={selection.outlined} />}
     </Canvas>
   );
 }

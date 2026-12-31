@@ -1,6 +1,6 @@
 import type {RefObject} from 'react';
 import type {SharedValue} from 'react-native-reanimated';
-import type {CanvasNode, NewCard, Rect} from '../../core';
+import type {Arrows, CanvasColor, CanvasEdge, CanvasNode, EdgeSide, Guide, NewCard, Point, Rect} from '../../core';
 
 /** The selected card's place and size, as it's drawn now: ahead of the document while it's dragged. On the UI thread. */
 export interface FrameValues {
@@ -41,10 +41,29 @@ export interface Lifting {
   resizeTo: RefObject<((frame: Rect) => void) | null>;
 }
 
+/**
+ * A line being drawn from the selected card, and the guides a moved card is
+ * in line by. As with a lifted card, a line let go is drawn here until the
+ * recording has it (`until`).
+ */
+export interface Drawing {
+  /** The side it comes from; null when none is being drawn. */
+  side: SharedValue<EdgeSide | null>;
+  /** The card it comes from, as it was when the line was begun: the selection can move on to the card it makes. */
+  from: SharedValue<Rect>;
+  tip: SharedValue<Point>;
+  /** The card it would join, under the finger. */
+  target: SharedValue<Rect | null>;
+  until: SharedValue<number>;
+  guides: SharedValue<Guide[]>;
+}
+
 /** What a canvas's editing is doing, for the host's own controls (`CanvasView`'s `onEditingChange`). */
 export interface CanvasEditingState {
   /** The selected card, as it is now. */
   selected: CanvasNode | null;
+  /** The selected line, as it is now: a card or a line is selected, not both. */
+  line: CanvasEdge | null;
   /** A card's text is being written. */
   writing: boolean;
   canUndo: boolean;
@@ -65,15 +84,23 @@ export interface CanvasEditor {
   write: (nodeId?: string) => void;
   /** Done writing: the text is kept, and a new card left empty goes. */
   finishWriting: () => void;
+  /** Change the selected line, or the one named: its arrows, its label. */
+  changeLine: (to: {arrows?: Arrows; label?: string}, edgeId?: string) => void;
+  /** Colour the selected card or line, or the one named; null takes its colour away. */
+  color: (color: CanvasColor | null, id?: string) => void;
+  /** Put a card over every other, or under them. */
+  bringToFront: (nodeId?: string) => void;
+  sendToBack: (nodeId?: string) => void;
   duplicate: (nodeId?: string) => void;
-  remove: (nodeId?: string) => void;
+  /** Take away the selected card or line, or the one named. */
+  remove: (id?: string) => void;
   select: (nodeId: string | null) => void;
   undo: () => void;
   redo: () => void;
 }
 
 /** What happened under the finger, for a host's haptics. */
-export type CanvasFeedback = 'select' | 'lift' | 'add';
+export type CanvasFeedback = 'select' | 'lift' | 'add' | 'align';
 
 /** What a host's own text editor is given, to write a card in place (`renderTextEditor`). */
 export interface CanvasTextEditorProps {

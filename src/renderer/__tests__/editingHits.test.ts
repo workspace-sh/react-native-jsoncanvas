@@ -43,9 +43,18 @@ describe('grabAt', () => {
     expect(grabAt(card, 299, 219)).toBe('bottom-right');
   });
 
-  it('leaves what is beside the card to the canvas', () => {
-    expect(grabAt(card, 200, 90)).toBeNull();
-    expect(grabAt(card, 90, 160)).toBeNull();
+  it('draws a line from the dot at the middle of each side', () => {
+    expect(grabAt(card, 200, 76)).toBe('top');
+    expect(grabAt(card, 324, 160)).toBe('right');
+    expect(grabAt(card, 200, 244)).toBe('bottom');
+    expect(grabAt(card, 76, 160)).toBe('left');
+    // Never from inside the card: that moves it.
+    expect(grabAt(card, 200, 101)).toBe('move');
+  });
+
+  it('leaves the rest beside the card to the canvas', () => {
+    expect(grabAt(card, 160, 85)).toBeNull();
+    expect(grabAt(card, 85, 135)).toBeNull();
     expect(grabAt(card, 400, 400)).toBeNull();
   });
 
@@ -53,6 +62,9 @@ describe('grabAt', () => {
     const small = {x: 100, y: 100, width: 30, height: 20};
     expect(grabAt(small, 115, 110)).toBe('move');
     expect(grabAt(small, 125, 116)).toBe('bottom-right');
+    // Its dots are near its corners: each is still what the finger is on.
+    expect(grabAt(small, 115, 76)).toBe('top');
+    expect(grabAt(small, 131, 121)).toBe('bottom-right');
   });
 });
 

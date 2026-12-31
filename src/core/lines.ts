@@ -1,6 +1,6 @@
 import type {CanvasState} from './canvas-state';
 import type {CanvasColor, CanvasEdge, EdgeSide, Rect} from './types';
-import {NEW_TEXT_CARD} from './editing';
+import {freePlace, NEW_TEXT_CARD} from './editing';
 import {newId} from './ids';
 import {connectionPoint, distanceToLine, type Point} from './line-geometry';
 
@@ -51,12 +51,22 @@ export function newCardAt(from: Rect, fromSide: EdgeSide, at: Point, size: {widt
   }
 }
 
-/** A new text card with a line to it from a card's side, let go at `at`: one step, named `step(id)`. The new card's id. */
-export function connectToNew(state: CanvasState, fromId: string, fromSide: EdgeSide, at: Point, step?: (id: string) => string): string | null {
-  const from = state.getNode(fromId);
-  if (!from) return null;
+/** How far from a card one joined to it is put, when nothing says where. */
+const APART = 80;
+
+/** Where a new card goes for a line from a card's side: straight out from it, or where there's room near there. */
+export function newCardBeside(state: CanvasState, from: Rect, fromSide: EdgeSide, size: {width: number; height: number} = NEW_TEXT_CARD): Rect {
+  const out = connectionPoint(from, fromSide);
+  if (fromSide === 'left' || fromSide === 'right') out.x += fromSide === 'left' ? -APART : APART;
+  else out.y += fromSide === 'top' ? -APART : APART;
+  const at = newCardAt(from, fromSide, out, size);
+  return freePlace(state, {x: at.x + size.width / 2, y: at.y + size.height / 2}, size);
+}
+
+/** A new text card at `place` with a line to it from a card's side: one step, named `step(id)`. The new card's id. */
+export function connectToNew(state: CanvasState, fromId: string, fromSide: EdgeSide, place: Rect, step?: (id: string) => string): string | null {
+  if (!state.getNode(fromId)) return null;
   const id = newId(taken => state.getNode(taken) !== undefined);
-  const place = newCardAt(from, fromSide, at);
   state.transact(() => {
     state.addNode({id, type: 'text', x: Math.round(place.x), y: Math.round(place.y), width: place.width, height: place.height, text: ''});
     connect(state, fromId, fromSide, id);

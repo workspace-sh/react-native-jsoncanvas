@@ -800,6 +800,10 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         name: (id, name) => editorRef.current.name(id, name),
         write: id => editorRef.current.write(id),
         finishWriting: () => editorRef.current.finishWriting(),
+        changeLine: (to, id) => editorRef.current.changeLine(to, id),
+        color: (color, id) => editorRef.current.color(color, id),
+        bringToFront: id => editorRef.current.bringToFront(id),
+        sendToBack: id => editorRef.current.sendToBack(id),
         duplicate: id => editorRef.current.duplicate(id),
         remove: id => editorRef.current.remove(id),
         select: id => editorRef.current.select(id),
@@ -1343,10 +1347,17 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   );
 
   const selection = useMemo(
-    () => (selected ? {ids: selected.ids, lifting: selected.lifting, tint: selectionColor, outlined: !selected.writing} : null),
+    () => (selected ? {ids: selected.ids, lifting: selected.lifting, drawing: selected.drawing, tint: selectionColor, outlined: !selected.writing} : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selected?.ids, selected?.lifting, selected?.writing, selectionColor],
+    [selected?.ids, selected?.lifting, selected?.drawing, selected?.writing, selectionColor],
   );
+  const {line} = editing;
+  /** The selected line, with the cards it's between. */
+  const selectedLine = useMemo(() => {
+    const from = line ? nodeMap.get(line.fromNode) : undefined;
+    const to = line ? nodeMap.get(line.toNode) : undefined;
+    return line && from && to ? {edge: line, from, to, tint: selectionColor} : null;
+  }, [line, nodeMap, selectionColor]);
 
   if (!canvasState) {
     return (
@@ -1379,6 +1390,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             remoteImages={remoteImages}
             revision={revision}
             selection={selection}
+            selectedLine={selectedLine}
             onDrawn={editing.onDrawn}
           />
           {/* Not over a selected card: it would cover a corner to drag, and the tap that reaches it. */}

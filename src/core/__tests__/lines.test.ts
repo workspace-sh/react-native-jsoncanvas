@@ -1,6 +1,6 @@
 import {bringToFront, colorCard, inLine, sendToBack} from '../arranging';
 import {createCanvasState, type CanvasState} from '../canvas-state';
-import {arrowsOf, changeLine, connect, connectToNew, lineAt, newCardAt, sideTowards} from '../lines';
+import {arrowsOf, changeLine, connect, connectToNew, lineAt, newCardAt, newCardBeside, sideTowards} from '../lines';
 import {connectionPoint} from '../line-geometry';
 import {parseCanvas, serializeCanvas} from '../serialization';
 import type {CanvasDocument, CanvasEdge, CanvasNode} from '../types';
@@ -64,7 +64,7 @@ describe('connecting cards', () => {
   it('makes a new card where the line was let go, met in the middle of its side', () => {
     let id: string | null = null;
     const state = undoes(s => {
-      id = connectToNew(s, 'a', 'right', {x: 200, y: 200});
+      id = connectToNew(s, 'a', 'right', newCardAt(s.getNode('a')!, 'right', {x: 200, y: 200}));
     });
     const made = state.getNode(id!)!;
     const line = state.getEdgesForNode(id!)[0];
@@ -75,7 +75,7 @@ describe('connecting cards', () => {
   it('leaves neither card nor line when the new card is given up', () => {
     const state = createCanvasState(doc());
     const before = serializeCanvas(state.document);
-    const id = connectToNew(state, 'a', 'bottom', {x: 50, y: 200}, made => `write ${made}`);
+    const id = connectToNew(state, 'a', 'bottom', newCardBeside(state, state.getNode('a')!, 'bottom'), made => `write ${made}`);
     expect(state.forget(`write ${id}`)).toBe(true);
     expect(serializeCanvas(state.document)).toBe(before);
     expect(state.history.canUndo).toBe(false);
@@ -89,6 +89,15 @@ describe('connecting cards', () => {
     expect(newCardAt(from, 'bottom', {x: 50, y: 400}, size).y).toBe(400);
     expect(newCardAt(from, 'top', {x: 50, y: -400}, size).y).toBe(-460);
   });
+});
+
+it('puts a card beside one it is joined to, and not over another', () => {
+  const state = createCanvasState({nodes: [card('a', 0, 0), card('b', 700, 0)]});
+  expect(newCardBeside(state, state.getNode('a')!, 'right')).toEqual({x: 180, y: 0, width: 260, height: 60});
+  expect(newCardBeside(state, state.getNode('a')!, 'top')).toEqual({x: -80, y: -140, width: 260, height: 60});
+  state.addNode(card('c', 200, 0));
+  const place = newCardBeside(state, state.getNode('a')!, 'right');
+  expect(state.getNodesInViewport(place)).toEqual([]);
 });
 
 describe('a line', () => {
