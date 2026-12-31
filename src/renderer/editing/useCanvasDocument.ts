@@ -63,7 +63,7 @@ export function useCanvasDocument(content: string, documentId: string | undefine
   const handOut = useCallback(() => {
     const now = held.current;
     if (!now?.state) return;
-    const text = serializeCanvas(now.state.document);
+    const text = serializeCanvas(now.state.document, now.content);
     if (text === (now.handedOut.at(-1) ?? now.content)) return;
     now.handedOut = [...now.handedOut, text].slice(-REMEMBERED);
     onChangeRef.current?.(text);
