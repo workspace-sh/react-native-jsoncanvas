@@ -11,6 +11,8 @@ import {SkiaTextRenderer} from './nodes/SkiaTextRenderer';
 import {SkiaCardLabelRenderer} from './nodes/SkiaCardLabelRenderer';
 import {SkiaLinkRenderer} from './nodes/SkiaLinkRenderer';
 import {SkiaFileRenderer} from './nodes/SkiaFileRenderer';
+import {Uncovered} from './nodes/Uncovered';
+import {coveredBy} from './utils/covering';
 import {SkiaImageRenderer} from './nodes/SkiaImageRenderer';
 import {SkiaGroupLabelRenderer} from './nodes/SkiaGroupLabelRenderer';
 import type {ColorScheme} from './theme';
@@ -232,6 +234,12 @@ export function SkiaCanvasLayer({
     [fileNodes, showPicture],
   );
   const liveFileNodes = showPicture ? NONE : fileNodes;
+  // As the Picture leaves them out: what's in a card, where one over it covers it.
+  const coveringNodes = showPicture && svgFileNodes.length === 0 ? NONE : enrichedNodes;
+  const covered = useMemo(
+    () => coveredBy(lifted ? coveringNodes.filter(n => !lifted.has(n.id)) : coveringNodes),
+    [coveringNodes, lifted],
+  );
 
   const hoveredFileNode = useMemo(
     () => (hoveredFileNodeId ? fileNodes.find(n => n.id === hoveredFileNodeId) ?? null : null),
@@ -278,58 +286,63 @@ export function SkiaCanvasLayer({
         ))}
         {/* Layer 5: text, links, files, raster images, group labels */}
         {textNodes.map(node => (
-          <SkiaTextRenderer
-            key={node.id}
-            node={node}
-            colorScheme={colorScheme}
-            offsetX={0}
-            offsetY={0}
-          />
+          <Uncovered key={node.id} by={covered.get(node.id)}>
+            <SkiaTextRenderer
+              node={node}
+              colorScheme={colorScheme}
+              offsetX={0}
+              offsetY={0}
+            />
+          </Uncovered>
         ))}
         {/* Card side-labels rendered separately so their rotation Group sits
             at a component top-level (Group transform is a no-op inside an
             element array — #64). Renderer no-ops for label-less nodes. */}
         {textNodes.map(node => (
-          <SkiaCardLabelRenderer
-            key={`label-${node.id}`}
-            node={node}
-            colorScheme={colorScheme}
-            offsetX={0}
-            offsetY={0}
-          />
+          <Uncovered key={`label-${node.id}`} by={covered.get(node.id)}>
+            <SkiaCardLabelRenderer
+              node={node}
+              colorScheme={colorScheme}
+              offsetX={0}
+              offsetY={0}
+            />
+          </Uncovered>
         ))}
         {linkNodes.map(node => (
-          <SkiaLinkRenderer
-            key={node.id}
-            node={node}
-            colorScheme={colorScheme}
-            offsetX={0}
-            offsetY={0}
-          />
+          <Uncovered key={node.id} by={covered.get(node.id)}>
+            <SkiaLinkRenderer
+              node={node}
+              colorScheme={colorScheme}
+              offsetX={0}
+              offsetY={0}
+            />
+          </Uncovered>
         ))}
         {/* File names in their cards: always for non-image file nodes, and
             for image ones when imageNames is 'always'. Otherwise an image's
             name is the reveal chip below (hover, or a long-press), drawn
             above every other layer so a neighbouring node can't occlude it. */}
         {liveFileNodes.map(node => (
-          <SkiaFileRenderer
-            key={node.id}
-            node={node}
-            colorScheme={colorScheme}
-            offsetX={0}
-            offsetY={0}
-            imageNames={imageNames}
-          />
+          <Uncovered key={node.id} by={covered.get(node.id)}>
+            <SkiaFileRenderer
+              node={node}
+              colorScheme={colorScheme}
+              offsetX={0}
+              offsetY={0}
+              imageNames={imageNames}
+            />
+          </Uncovered>
         ))}
         {nonSvgFileNodes.map(node => (
-          <SkiaImageRenderer
-            key={`img-${node.id}`}
-            node={node}
-            offsetX={0}
-            offsetY={0}
-            basePath={basePath}
-            imageNames={imageNames}
-          />
+          <Uncovered key={`img-${node.id}`} by={covered.get(node.id)}>
+            <SkiaImageRenderer
+              node={node}
+              offsetX={0}
+              offsetY={0}
+              basePath={basePath}
+              imageNames={imageNames}
+            />
+          </Uncovered>
         ))}
         {labelledGroups.map(node => (
           <SkiaGroupLabelRenderer
@@ -349,14 +362,15 @@ export function SkiaCanvasLayer({
         {showPicture && selection && <Picture picture={overPicture} />}
         {/* --- Live SVG content (above Picture for vector fidelity at any zoom) --- */}
         {svgFileNodes.map(node => (
-          <SkiaImageRenderer
-            key={`img-${node.id}`}
-            node={node}
-            offsetX={0}
-            offsetY={0}
-            basePath={basePath}
-            imageNames={imageNames}
-          />
+          <Uncovered key={`img-${node.id}`} by={covered.get(node.id)}>
+            <SkiaImageRenderer
+              node={node}
+              offsetX={0}
+              offsetY={0}
+              basePath={basePath}
+              imageNames={imageNames}
+            />
+          </Uncovered>
         ))}
         {/* --- The lifted card, over everything --- */}
         {showPicture && selection && lift.lead && (

@@ -1,5 +1,5 @@
 import {useCallback, useState, useEffect, useRef} from 'react';
-import {Skia, createPicture, matchFont, PaintStyle, TileMode} from 'react-native-skia';
+import {ClipOp, Skia, createPicture, matchFont, PaintStyle, TileMode} from 'react-native-skia';
 import {canvasFont} from './fonts';
 import type {SkPicture, SkCanvas, SkFont, SkPaint, SkImage} from 'react-native-skia';
 import type {CanvasNode, CanvasEdge, TextNode, LinkNode, FileNode, GroupNode} from '../core';
@@ -16,6 +16,7 @@ import {hasInlineLabel, isImageFile, type ImageNames} from './utils/fileNodeLabe
 import {parseToSegments, toPlainText} from './markdown';
 import {buildParagraph, getParagraphColours} from './paragraphBuilder';
 import {resolveFileUri} from './utils/resolveFileUri';
+import {coveredBy} from './utils/covering';
 import {shapeClipPath, parallelogramPath} from './nodes/shapes';
 import {connectionPoint as getConnectionPoint, controlPoints as computeControlPoints, endAngle as bezierEndAngle} from './edges/geometry';
 
@@ -759,11 +760,28 @@ function sortInputs(inputs: RecordingInputs) {
     fileNodes: allNodes.filter((n): n is FileNode => n.type === 'file'),
     labelledGroups: groupNodes.filter(n => !!n.label),
     resolvedEdges,
+    covered: coveredBy(allNodes),
     bounds,
   };
 }
 
 type Sorted = ReturnType<typeof sortInputs>;
+
+/** Draw what's in a card, less where the cards over it cover it. */
+function drawUncovered(canvas: SkCanvas, d: Sorted, node: CanvasNode, draw: () => void) {
+  const outlines = d.covered.get(node.id);
+  if (!outlines) {
+    draw();
+    return;
+  }
+  canvas.save();
+  for (const outline of outlines) {
+    const path = Skia.Path.MakeFromSVGString(outline);
+    if (path) canvas.clipPath(path, ClipOp.Difference, true);
+  }
+  draw();
+  canvas.restore();
+}
 
 /**
  * The canvas's drawing, layer by layer, bottom to top. Each layer is its own
@@ -788,13 +806,13 @@ const LAYERS = {
   },
   /** Layer 5: text, links and file labels. */
   text: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs) => {
-    for (const node of d.textNodes) drawTextNode(canvas, node, inputs.colorScheme);
-    for (const node of d.linkNodes) drawLinkNode(canvas, node, inputs.colorScheme);
-    for (const node of d.fileNodes) drawFileLabel(canvas, node, inputs.colorScheme, inputs.imageNames ?? 'onReveal');
+    for (const node of d.textNodes) drawUncovered(canvas, d, node, () => drawTextNode(canvas, node, inputs.colorScheme));
+    for (const node of d.linkNodes) drawUncovered(canvas, d, node, () => drawLinkNode(canvas, node, inputs.colorScheme));
+    for (const node of d.fileNodes) drawUncovered(canvas, d, node, () => drawFileLabel(canvas, node, inputs.colorScheme, inputs.imageNames ?? 'onReveal'));
   },
   /** Layer 5: file images. */
   fileImages: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs, images: ImageCache) => {
-    for (const node of d.fileNodes) drawFileImage(canvas, node, images, inputs.basePath, inputs.imageNames ?? 'onReveal');
+    for (const node of d.fileNodes) drawUncovered(canvas, d, node, () => drawFileImage(canvas, node, images, inputs.basePath, inputs.imageNames ?? 'onReveal'));
   },
   /** Layer 6: group labels. */
   groupLabels: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs) => {
