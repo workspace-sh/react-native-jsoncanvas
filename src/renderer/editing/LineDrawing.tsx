@@ -1,7 +1,8 @@
 import React, {useEffect} from 'react';
 import {Group, Path, RoundedRect} from 'react-native-skia';
 import {useDerivedValue, type SharedValue} from 'react-native-reanimated';
-import {connectionPoint, edgePaths, sideTowards, type CanvasEdge, type Rect} from '../../core';
+import {connectionPoint, edgePaths, sideTowards, type CanvasEdge, type CanvasNode} from '../../core';
+import {EdgeRenderer} from '../edges/EdgeRenderer';
 import type {Drawing} from './types';
 
 interface Camera {
@@ -79,17 +80,16 @@ export function LineDrawing({drawing, drawn, camera, tint}: {
   );
 }
 
-/** The selected line, drawn over in the selection's colour. */
-export function LineOutline({edge, from, to, tint, camera}: {edge: CanvasEdge; from: Rect; to: Rect; tint: string; camera: Camera}) {
+/** The selected line, edged in the selection's colour: over it, as itself, so that its own colour and label show. */
+export function LineOutline({edge, from, to, tint, camera}: {edge: CanvasEdge; from: CanvasNode; to: CanvasNode; tint: string; camera: Camera}) {
   const transform = useCanvasTransform(camera);
-  const halo = useWidth(camera, 10);
-  const line = useWidth(camera, 3);
+  const halo = useWidth(camera, 8);
   const {curve, arrows} = edgePaths(from, to, edge);
   return (
     <Group transform={transform}>
-      <Path path={curve} color={tint} opacity={0.3} style="stroke" strokeWidth={halo} strokeCap="round" />
-      <Path path={curve} color={tint} style="stroke" strokeWidth={line} />
-      {arrows !== '' && <Path path={arrows} color={tint} style="fill" />}
+      <Path path={curve} color={tint} style="stroke" strokeWidth={halo} strokeCap="round" />
+      {arrows !== '' && <Path path={arrows} color={tint} style="stroke" strokeWidth={halo} strokeJoin="round" />}
+      <EdgeRenderer edge={edge} fromNode={from} toNode={to} />
     </Group>
   );
 }

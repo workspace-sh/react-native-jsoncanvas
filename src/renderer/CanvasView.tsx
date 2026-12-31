@@ -1393,8 +1393,8 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             selectedLine={selectedLine}
             onDrawn={editing.onDrawn}
           />
-          {/* Not over a selected card: it would cover a corner to drag, and the tap that reaches it. */}
-          {minimap !== 'hidden' && allNodes.length > 0 && !editing.writing && !selected && (
+          {/* Not over what's selected: it would cover a corner to drag, and the tap that reaches it. */}
+          {minimap !== 'hidden' && allNodes.length > 0 && !editing.writing && !selected && !line && (
             <CanvasMinimap
               position={minimap}
               nodes={allNodes}

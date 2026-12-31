@@ -479,10 +479,18 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const state = current();
     if (!editable || !state) return false;
     const s = camera.scale.value;
-    if (selectableAt(state, (px - camera.translateX.value) / s, (py - camera.translateY.value) / s, s)) return false;
+    const at = {x: (px - camera.translateX.value) / s, y: (py - camera.translateY.value) / s};
+    if (selectableAt(state, at.x, at.y, s)) return false;
+    const held = lineAt(state, at.x, at.y, LINE_REACH / s);
+    if (held) {
+      select(null);
+      setLineId(held.id);
+      feedback.current?.('select');
+      return true;
+    }
     addAt({x: px, y: py});
     return true;
-  }, [current, editable, camera, addAt]);
+  }, [current, editable, camera, addAt, select]);
 
   // ---------- Dragging the card and its corners ----------
 

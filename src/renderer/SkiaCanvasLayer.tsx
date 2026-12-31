@@ -92,7 +92,7 @@ interface SkiaCanvasLayerProps {
     outlined: boolean;
   } | null;
   /** The selected line, and the cards it's between. */
-  selectedLine?: {edge: CanvasEdge; from: Rect; to: Rect; tint: string} | null;
+  selectedLine?: {edge: CanvasEdge; from: CanvasNode; to: CanvasNode; tint: string} | null;
   /** The recording now drawn is of this version of the document. */
   onDrawn?: (revision: number) => void;
 }
