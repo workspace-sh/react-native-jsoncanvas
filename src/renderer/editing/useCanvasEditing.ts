@@ -398,12 +398,18 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const grabbed = useSharedValue<'move' | ResizeHandle | null>(null);
   /** What the finger came down on: by the time the drag is known to be one, it's been moved off a corner. */
   const under = useSharedValue<'move' | ResizeHandle | null>(null);
+  /** Where it came down. What's dragged is moved by how far the finger is from here, not from where a drag was made of it: a flick is most of the way there by then. */
+  const down = useSharedValue({x: 0, y: 0});
   const start = useSharedValue({x: 0, y: 0, width: 0, height: 0, tx: 0, ty: 0});
   const finger = useSharedValue({x: 0, y: 0, dx: 0, dy: 0});
   const resizing = useRef<Rect | null>(null);
 
+  /** The canvas moving along at an edge: looked at on each frame, so only while something is dragged. */
+  const edges = useRef<{setActive: (on: boolean) => void} | null>(null);
+
   const onGrab = useCallback(() => {
     holding.current = true;
+    edges.current?.setActive(true);
     resizing.current = null;
     feedback.current?.('lift');
   }, []);
@@ -416,6 +422,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   }, [current]);
   const onDrop = useCallback((moved: Rect | null) => {
     holding.current = false;
+    edges.current?.setActive(false);
     const id = selectedRef.current;
     const node = id !== null ? current()?.getNode(id) : undefined;
     const to = moved ?? resizing.current;
@@ -464,6 +471,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
           const s = camera.scale.value;
           const card = {x: x.value * s + camera.translateX.value, y: y.value * s + camera.translateY.value, width: width.value * s, height: height.value * s};
           under.value = grabAt(card, touch.x, touch.y);
+          down.value = {x: touch.x, y: touch.y};
           if (under.value === null) manager.fail();
         })
         .onStart(() => {
@@ -476,13 +484,13 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
         })
         .onUpdate(event => {
           'worklet';
-          finger.value = {x: event.x, y: event.y, dx: event.translationX, dy: event.translationY};
+          finger.value = {x: event.x, y: event.y, dx: event.x - down.value.x, dy: event.y - down.value.y};
           follow();
         })
         .onEnd(event => {
           'worklet';
           // Where the finger was let go: a quick drag can end past the last move heard of.
-          finger.value = {x: event.x, y: event.y, dx: event.translationX, dy: event.translationY};
+          finger.value = {x: event.x, y: event.y, dx: event.x - down.value.x, dy: event.y - down.value.y};
           follow();
         })
         .onFinalize(() => {
@@ -494,7 +502,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
           // Taken over by the system too (a call, a swipe): what the finger did still counts.
           scheduleOnRN(onDrop, what === 'move' ? frameOf(lifting.frame) : null);
         }),
-    [grabbable, grabbed, under, camera, x, y, width, height, start, finger, until, held, lifting, follow, onGrab, onDrop],
+    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, until, held, lifting, follow, onGrab, onDrop],
   );
 
   // A card held at the edge of the screen: the canvas moves along under it.
@@ -509,9 +517,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     camera.translateY.value += dy;
     follow();
   }, false);
-  useEffect(() => {
-    scroll.setActive(canGrab);
-  }, [canGrab, scroll]);
+  edges.current = scroll;
 
   return {
     selection: selected && editable ? {ids, lifting, writing: isWriting} : null,
