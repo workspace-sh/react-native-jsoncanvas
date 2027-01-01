@@ -7,7 +7,7 @@ export const LINE_REACH = 14;
 /** How far outside a card's corner its handle reaches, in points: a 44-point target around it. */
 const HANDLE_REACH = 24;
 
-/** A group's label stands on its top edge: about this high, with the gap. */
+/** A group's label stands on its top edge: about this high, with the gap. (Defined above the worklets that use it: one takes what it needs as it's made.) */
 const LABEL_HEIGHT = 34;
 
 /**
