@@ -15,6 +15,7 @@
  */
 
 import * as cairo from '@gtkx/cairo';
+import * as PangoCairo from '@gtkx/gi/pangocairo';
 import { COLOR_PRESETS as PRESETS } from '../core/colors.js';
 import { parseCanvas } from '../core/serialization.js';
 import {
@@ -27,11 +28,17 @@ import type {
   CanvasDocument,
   CanvasNode,
   CanvasEdge,
+  EdgeSide,
   Rect,
 } from '../core/types.js';
-import { drawCardText } from './text.js';
+import type { Guide } from '../core/arranging.js';
+import { sideTowards } from '../core/lines.js';
+import { DOT_AWAY } from '../core/hits.js';
+import type { Lining } from './useCanvasEditing.js';
+import type { Picture, PictureOf } from './pictures.js';
+import { drawCardText, labelLayout } from './text.js';
 
-export type Rgb = [number, number, number];
+export type Rgb = readonly [number, number, number];
 
 /** HSL (degrees, %, %) → RGB in Cairo's 0–1 range. */
 function hslToRgb(h: number, s: number, l: number): Rgb {
@@ -60,6 +67,10 @@ function colorOf(color: string | undefined): Rgb {
   const [h, s, l] = PRESETS[color ?? '0'] ?? PRESETS['0']!;
   return hslToRgb(h, s, l);
 }
+
+/** The canvas's own colour. */
+const background = (dark: boolean): Rgb =>
+  dark ? [0.11, 0.11, 0.12] : [0.98, 0.98, 0.98];
 
 /**
  * The same hue, moved away from the background, for a card's fill.
@@ -132,6 +143,41 @@ function drawEdge(
   ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
   ctx.stroke();
 
+  drawArrows(ctx, edge, a, b, cp1, cp2);
+
+  if (edge.label) {
+    const x = 0.125 * a.x + 0.375 * cp1.x + 0.375 * cp2.x + 0.125 * b.x;
+    const y = 0.125 * a.y + 0.375 * cp1.y + 0.375 * cp2.y + 0.125 * b.y;
+    drawLabel(ctx, edge.label, { x, y }, colorOf(edge.color));
+  }
+}
+
+/** A line's label on its middle: white on the line's own colour. */
+function drawLabel(
+  ctx: cairo.Context,
+  text: string,
+  middle: Point,
+  color: Rgb,
+): void {
+  const { layout, width, height } = labelLayout(text);
+  const w = width + 16;
+  const h = height + 6;
+  roundedRect(ctx, middle.x - w / 2, middle.y - h / 2, w, h, 6);
+  ctx.setSourceRgba(...color, 1);
+  ctx.fill();
+  ctx.setSourceRgba(1, 1, 1, 1);
+  ctx.moveTo(middle.x - width / 2, middle.y - height / 2);
+  PangoCairo.showLayout(ctx, layout);
+}
+
+function drawArrows(
+  ctx: cairo.Context,
+  edge: Pick<CanvasEdge, 'fromEnd' | 'toEnd'>,
+  a: Point,
+  b: Point,
+  cp1: Point,
+  cp2: Point,
+): void {
   // An arrow where it goes to unless it says none, and where it comes from only if it says so.
   if (edge.toEnd !== 'none') arrowHead(ctx, b, endAngle(b, cp2));
   if (edge.fromEnd === 'arrow') arrowHead(ctx, a, endAngle(a, cp1));
@@ -268,6 +314,26 @@ export function panBy(camera: Camera, dx: number, dy: number): Camera {
   return { scale: camera.scale, tx: camera.tx + dx, ty: camera.ty + dy };
 }
 
+/** All of the picture, in the middle of its card. */
+function drawPicture(
+  ctx: cairo.Context,
+  { surface, width, height }: Picture,
+  card: CanvasNode,
+): void {
+  const scale = Math.min(card.width / width, card.height / height);
+  ctx.save();
+  roundedRect(ctx, card.x, card.y, card.width, card.height, 8);
+  ctx.clip();
+  ctx.translate(
+    card.x + (card.width - width * scale) / 2,
+    card.y + (card.height - height * scale) / 2,
+  );
+  ctx.scale(scale, scale);
+  ctx.setSourceSurface(surface, 0, 0);
+  ctx.paint();
+  ctx.restore();
+}
+
 /**
  * Draws the canvas onto a Cairo context at the given size and camera.
  *
@@ -284,12 +350,14 @@ export function drawCanvas(
   scheme: 'light' | 'dark' = 'light',
   /** The card whose text an editor over it shows instead. */
   writing: string | null = null,
+  /** The picture a file card shows; one without says its file's name. */
+  pictureOf?: PictureOf,
+  /** The selected line, edged in the accent colour. */
+  selectedLine: string | null = null,
+  accent: Rgb = [0.21, 0.52, 0.89],
 ): void {
   const dark = scheme === 'dark';
-  ctx.setSourceRgba(
-    ...(dark ? ([0.11, 0.11, 0.12] as Rgb) : ([0.98, 0.98, 0.98] as Rgb)),
-    1,
-  );
+  ctx.setSourceRgba(...background(dark), 1);
   ctx.paint();
 
   ctx.save();
@@ -323,29 +391,138 @@ export function drawCanvas(
     }
   }
 
-  for (const edge of model.edges) drawEdge(ctx, edge, model.byId);
+  for (const edge of model.edges) {
+    if (edge.id === selectedLine)
+      drawHalo(ctx, edge, model.byId, accent, camera);
+    drawEdge(ctx, edge, model.byId);
+  }
+
+  // What's on screen, in the canvas's units.
+  const left = -camera.tx / camera.scale;
+  const top = -camera.ty / camera.scale;
+  const right = left + width / camera.scale;
+  const bottom = top + height / camera.scale;
 
   for (const node of rest) {
+    if (
+      node.x > right ||
+      node.y > bottom ||
+      node.x + node.width < left ||
+      node.y + node.height < top
+    )
+      continue;
+    const picture = pictureOf?.(node) ?? null;
     const [fr, fg, fb] = fillOf(node.color, dark);
     const [sr, sg, sb] = colorOf(node.color);
 
     roundedRect(ctx, node.x, node.y, node.width, node.height, 8);
+    // A tint over the canvas's own colour, and solid: a card covers what's under it.
+    ctx.setSourceRgba(...background(dark), 1);
+    ctx.fillPreserve();
     ctx.setSourceRgba(fr, fg, fb, dark ? 0.55 : 0.25);
     ctx.fill();
+    if (picture !== null) drawPicture(ctx, picture, node);
     roundedRect(ctx, node.x, node.y, node.width, node.height, 8);
     ctx.setSourceRgba(sr, sg, sb, 1);
     ctx.setLineWidth(2);
     ctx.stroke();
 
     const text = label(node);
-    if (text && node.id !== writing)
+    if (text && picture === null && node.id !== writing)
       drawCardText(ctx, text, node, node.type === 'text', scheme);
   }
 
   ctx.restore();
 }
 
-/** A selected card's outline, and the squares at its corners that resize it: the same size however far in the canvas is. */
+/** The selected line's edge, as wide on screen at every zoom. */
+function drawHalo(
+  ctx: cairo.Context,
+  edge: CanvasEdge,
+  byId: ReadonlyMap<string, CanvasNode>,
+  accent: Rgb,
+  camera: Camera,
+): void {
+  const from = byId.get(edge.fromNode);
+  const to = byId.get(edge.toNode);
+  if (!from || !to) return;
+  const a = connectionPoint(from, edge.fromSide);
+  const b = connectionPoint(to, edge.toSide);
+  const { cp1, cp2 } = controlPoints(a, b, edge.fromSide, edge.toSide);
+  ctx.setSourceRgba(...accent, 1);
+  ctx.setLineWidth(Math.max(2, 8 / camera.scale));
+  ctx.newPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
+  ctx.stroke();
+}
+
+/** The guides a moved card is in line by, a pixel wide at every zoom. */
+export function drawGuides(
+  ctx: cairo.Context,
+  guides: readonly Guide[],
+  camera: Camera,
+  accent: Rgb,
+): void {
+  if (guides.length === 0) return;
+  const x = (at: number) => Math.round(at * camera.scale + camera.tx) + 0.5;
+  const y = (at: number) => Math.round(at * camera.scale + camera.ty) + 0.5;
+  ctx.newPath();
+  for (const guide of guides) {
+    if ('x' in guide) {
+      ctx.moveTo(x(guide.x), y(guide.from));
+      ctx.lineTo(x(guide.x), y(guide.to));
+    } else {
+      ctx.moveTo(x(guide.from), y(guide.y));
+      ctx.lineTo(x(guide.to), y(guide.y));
+    }
+  }
+  ctx.setSourceRgba(...accent, 1);
+  ctx.setLineWidth(1);
+  ctx.stroke();
+}
+
+/** A line as it's being drawn from a card's side, and the card it would join. */
+export function drawLining(
+  ctx: cairo.Context,
+  { from, side, tip, target }: Lining,
+  camera: Camera,
+  accent: Rgb,
+): void {
+  const a = connectionPoint(from, side);
+  const end = target ?? { ...tip, width: 0, height: 0 };
+  // On nothing it arrives as it would at a card there: along the way it's mostly going.
+  const along = Math.abs(tip.x - a.x) > Math.abs(tip.y - a.y);
+  const toSide: EdgeSide = target
+    ? sideTowards(target, a)
+    : along
+    ? tip.x > a.x
+      ? 'left'
+      : 'right'
+    : tip.y > a.y
+    ? 'top'
+    : 'bottom';
+  const b = connectionPoint(end, toSide);
+  const { cp1, cp2 } = controlPoints(a, b, side, toSide);
+  ctx.save();
+  ctx.translate(camera.tx, camera.ty);
+  ctx.scale(camera.scale, camera.scale);
+  ctx.setSourceRgba(...accent, 1);
+  if (target) {
+    roundedRect(ctx, target.x, target.y, target.width, target.height, 8);
+    ctx.setLineWidth(3 / camera.scale);
+    ctx.stroke();
+  }
+  ctx.setLineWidth(2);
+  ctx.newPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
+  ctx.stroke();
+  drawArrows(ctx, {}, a, b, cp1, cp2);
+  ctx.restore();
+}
+
+/** A selected card's outline, the handles at its corners that resize it and the dots at its sides that lines are drawn from: the same size however far in the canvas is. */
 export function drawSelection(
   ctx: cairo.Context,
   card: Rect,
@@ -373,12 +550,30 @@ export function drawSelection(
         ctx.stroke();
       }
     }
+    ctx.setSourceRgba(...accent, 1);
+    for (const [cx, cy] of [
+      [x + width / 2, y - DOT_AWAY],
+      [x + width + DOT_AWAY, y + height / 2],
+      [x + width / 2, y + height + DOT_AWAY],
+      [x - DOT_AWAY, y + height / 2],
+    ]) {
+      ctx.newPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.restore();
 }
 
 /** The minimap's box, as React Native's: 160×120 for a wide canvas, upright for a tall one. */
-const MINIMAP = { width: 160, height: 120, edge: 12, inner: 8, padding: 50, radius: 6 } as const;
+const MINIMAP = {
+  width: 160,
+  height: 120,
+  edge: 12,
+  inner: 8,
+  padding: 50,
+  radius: 6,
+} as const;
 
 /**
  * The minimap, drawn over the canvas's bottom-left corner, as React Native's
@@ -395,7 +590,10 @@ export function drawMinimap(
 ): void {
   if (model.nodes.length === 0) return;
   const dark = scheme === 'dark';
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
   for (const n of model.nodes) {
     minX = Math.min(minX, n.x);
     minY = Math.min(minY, n.y);
@@ -406,12 +604,22 @@ export function drawMinimap(
   minY -= MINIMAP.padding;
   const bw = Math.max(1, maxX + MINIMAP.padding - minX);
   const bh = Math.max(1, maxY + MINIMAP.padding - minY);
-  const box = bw / bh < 1 ? { width: MINIMAP.height, height: MINIMAP.width } : { width: MINIMAP.width, height: MINIMAP.height };
-  if (width < box.width + 2 * MINIMAP.edge || height < box.height + 2 * MINIMAP.edge) return;
+  const box =
+    bw / bh < 1
+      ? { width: MINIMAP.height, height: MINIMAP.width }
+      : { width: MINIMAP.width, height: MINIMAP.height };
+  if (
+    width < box.width + 2 * MINIMAP.edge ||
+    height < box.height + 2 * MINIMAP.edge
+  )
+    return;
   // Bottom left: the bottom right holds the view's own zoom buttons.
   const x0 = MINIMAP.edge;
   const y0 = height - box.height - MINIMAP.edge;
-  const k = Math.min((box.width - 2 * MINIMAP.inner) / bw, (box.height - 2 * MINIMAP.inner) / bh);
+  const k = Math.min(
+    (box.width - 2 * MINIMAP.inner) / bw,
+    (box.height - 2 * MINIMAP.inner) / bh,
+  );
   const ox = x0 + (box.width - bw * k) / 2;
   const oy = y0 + (box.height - bh * k) / 2;
   const toX = (wx: number) => ox + (wx - minX) * k;
@@ -419,25 +627,49 @@ export function drawMinimap(
 
   ctx.save();
   roundedRect(ctx, x0, y0, box.width, box.height, MINIMAP.radius);
-  ctx.setSourceRgba(...(dark ? ([0.11, 0.11, 0.12] as Rgb) : ([0.98, 0.98, 0.98] as Rgb)), 0.96);
+  ctx.setSourceRgba(...background(dark), 0.96);
   ctx.fillPreserve();
-  ctx.setSourceRgba(...(dark ? ([0x3f / 255, 0x3f / 255, 0x46 / 255] as Rgb) : ([0xd4 / 255, 0xd4 / 255, 0xd8 / 255] as Rgb)), 1);
+  ctx.setSourceRgba(
+    ...(dark
+      ? ([0x3f / 255, 0x3f / 255, 0x46 / 255] as Rgb)
+      : ([0xd4 / 255, 0xd4 / 255, 0xd8 / 255] as Rgb)),
+    1,
+  );
   ctx.setLineWidth(1);
   ctx.stroke();
   roundedRect(ctx, x0, y0, box.width, box.height, MINIMAP.radius);
   ctx.clip();
   // Groups behind the cards, as on the canvas.
-  for (const n of [...model.nodes.filter(m => m.type === 'group'), ...model.nodes.filter(m => m.type !== 'group')]) {
-    const [r, g, b] = n.type === 'group' ? fillOf(n.color, dark) : colorOf(n.color);
-    ctx.rectangle(toX(n.x), toY(n.y), Math.max(1, n.width * k), Math.max(1, n.height * k));
+  for (const n of [
+    ...model.nodes.filter(m => m.type === 'group'),
+    ...model.nodes.filter(m => m.type !== 'group'),
+  ]) {
+    const [r, g, b] =
+      n.type === 'group' ? fillOf(n.color, dark) : colorOf(n.color);
+    ctx.rectangle(
+      toX(n.x),
+      toY(n.y),
+      Math.max(1, n.width * k),
+      Math.max(1, n.height * k),
+    );
     ctx.setSourceRgba(r, g, b, n.type === 'group' ? 0.5 : 0.85);
     ctx.fill();
   }
   // What the view shows now, in world units, framed.
   const vx = -camera.tx / camera.scale;
   const vy = -camera.ty / camera.scale;
-  ctx.rectangle(toX(vx), toY(vy), (width / camera.scale) * k, (height / camera.scale) * k);
-  ctx.setSourceRgba(...(dark ? ([0xfb / 255, 0xbf / 255, 0x24 / 255] as Rgb) : ([0xf5 / 255, 0x9e / 255, 0x0b / 255] as Rgb)), 1);
+  ctx.rectangle(
+    toX(vx),
+    toY(vy),
+    (width / camera.scale) * k,
+    (height / camera.scale) * k,
+  );
+  ctx.setSourceRgba(
+    ...(dark
+      ? ([0xfb / 255, 0xbf / 255, 0x24 / 255] as Rgb)
+      : ([0xf5 / 255, 0x9e / 255, 0x0b / 255] as Rgb)),
+    1,
+  );
   ctx.setLineWidth(1.5);
   ctx.stroke();
   ctx.restore();

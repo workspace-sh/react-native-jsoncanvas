@@ -12,19 +12,40 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  addCard,
   addTextCard,
+  asksForCard,
+  bringToFront,
+  changeCard,
+  changeLine,
+  colorCard,
+  connect,
+  connectToNew,
   duplicate,
   endWritten,
   freePlace,
   keepWritten,
+  inLine,
+  lineAt,
   moveBy,
   movesWith,
+  nameGroup,
+  NEW_CARD_SIZE,
   NEW_TEXT_CARD,
+  newCardAt,
+  newCardBeside,
   resizedBy,
+  sendToBack,
   setFrame,
   writingStep,
+  type Arrows,
+  type CanvasColor,
+  type CanvasEdge,
   type CanvasNode,
   type CanvasState,
+  type EdgeSide,
+  type Guide,
+  type NewCard,
   type Rect,
   type ResizeHandle,
   type Written,
@@ -33,7 +54,9 @@ import {
   deskWritingCamera,
   edgeScroll,
   grabAt,
+  heldAt,
   isSide,
+  LINE_REACH,
   revealCamera,
   selectableAt,
   type Grab,
@@ -46,6 +69,8 @@ import { textCardHeight } from './text.js';
 export interface CanvasEditingState {
   /** The selected card, as it is now. */
   selected: CanvasNode | null;
+  /** The selected line, as it is now: a card or a line is selected, not both. */
+  line: CanvasEdge | null;
   /** A card's text is being written. */
   writing: boolean;
   canUndo: boolean;
@@ -56,12 +81,33 @@ export interface CanvasEditingState {
 export interface CanvasEditor {
   /** A new text card where there's room in the middle of what's on screen, or at a point in the view, ready to type in. */
   addTextCard: (at?: { x: number; y: number }) => void;
+  /** A new card of any kind where there's room, or from a point in the view, selected; `size` when it's known (a picture's shape). */
+  add: (
+    card: NewCard,
+    size?: { width: number; height: number },
+    at?: { x: number; y: number },
+  ) => void;
+  /** Make a card another kind, in its place and with its lines. A group stays one. */
+  change: (nodeId: string, to: Exclude<NewCard, { type: 'group' }>) => void;
+  /** Name a group; an empty name takes its label away. */
+  name: (nodeId: string, name: string) => void;
   /** Write in a text card. */
   write: (nodeId?: string) => void;
   /** Done writing: the text is kept, and a new card left empty goes. */
   finishWriting: () => void;
+  /** Change the selected line, or the one named: its arrows, its label. */
+  changeLine: (
+    to: { arrows?: Arrows; label?: string },
+    edgeId?: string,
+  ) => void;
+  /** Colour the selected card or line, or the one named; null for none. */
+  color: (color: CanvasColor | null, id?: string) => void;
+  /** Put the selected card, or the one named, over or under every other. */
+  bringToFront: (nodeId?: string) => void;
+  sendToBack: (nodeId?: string) => void;
   duplicate: (nodeId?: string) => void;
-  remove: (nodeId?: string) => void;
+  /** Take away the selected card or line, or the one named. */
+  remove: (id?: string) => void;
   select: (nodeId: string | null) => void;
   /** Move the selected card by so much, in the canvas's units. */
   nudge: (dx: number, dy: number) => void;
@@ -88,6 +134,15 @@ export type RenderTextEditor = (props: CanvasTextEditorProps) => ReactNode;
 /** Typing is handed to the app this long after the last letter, and as it ends. */
 const HAND_OUT_MS = 300;
 
+/** A line let go nearer than this to where it starts, in pixels, was no more than a slip. */
+const LEAST_LINE = 36;
+/** How near being in line with another card a moved one goes the rest of the way, in pixels. */
+const ALIGN_REACH = 6;
+/** The most cards one is lined up with. */
+const ALIGN_WITH = 80;
+/** A press that goes no further than this, in pixels, is a click. */
+export const CLICK_REACH = 3;
+
 interface Session extends Written {
   /** Where the camera was before, and where it went for this, when it had to go anywhere. */
   back: Camera;
@@ -97,12 +152,26 @@ interface Session extends Written {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+/** A line being drawn from a side of the selected card. */
+export interface Lining {
+  from: CanvasNode;
+  side: EdgeSide;
+  /** Its end, in the canvas's units. */
+  tip: { x: number; y: number };
+  /** The card it would join. */
+  target: CanvasNode | null;
+}
+
 /** What a drag has hold of. */
 interface Held {
   grab: Grab;
   card: CanvasNode;
   /** Everything that moves with it. */
   ids: ReadonlySet<string>;
+  /** The cards in sight that stay: what it can be in line with. */
+  near: readonly Rect[];
+  /** What shows that it is in line, now. */
+  guides: readonly Guide[];
   /** The camera as it was when the drag began. */
   from: Camera;
   /** Where the pointer went down, and how far it has gone, in pixels. */
@@ -124,6 +193,7 @@ interface Options {
   /** The keyboard goes back to the canvas. */
   focus: () => void;
   onEditingChange?: (state: CanvasEditingState) => void;
+  onActivate?: (card: CanvasNode) => void;
 }
 
 const onScreen = (card: Rect, c: Camera): Rect => ({
@@ -155,9 +225,16 @@ export function useCanvasEditing({
   redraw,
   focus,
   onEditingChange,
+  onActivate,
 }: Options) {
   const { document, current, draw, leaving, opened, handOut: give } = doc;
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedCard] = useState<string | null>(null);
+  const [lineId, setLineId] = useState<string | null>(null);
+  /** A card selected, or nothing, is no line selected. */
+  const setSelectedId = useCallback((id: string | null): void => {
+    setSelectedCard(id);
+    setLineId(null);
+  }, []);
   const [writing, setWriting] = useState<{
     nodeId: string;
     text: string;
@@ -173,33 +250,20 @@ export function useCanvasEditing({
   );
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected?.id ?? null;
+  const line = useMemo<CanvasEdge | null>(
+    () => document?.edges?.find(e => e.id === lineId) ?? null,
+    [document, lineId],
+  );
+  const lineRef = useRef<string | null>(null);
+  lineRef.current = line?.id ?? null;
+  const lining = useRef<Lining | null>(null);
 
   // ---------- Changes ----------
 
-  /**
-   * The cards and lines as the app last has them. A canvas that's as it was
-   * is never handed out: written again it could be laid out otherwise, and a
-   * card opened and closed would be a change to the file.
-   */
-  const handed = useRef({
-    state: doc.state,
-    nodes: document?.nodes,
-    edges: document?.edges,
-  });
-  if (handed.current.state !== doc.state)
-    handed.current = {
-      state: doc.state,
-      nodes: document?.nodes,
-      edges: document?.edges,
-    };
+  /** The app is given the canvas as it is now, if it's not as the app last had it. */
   const handOut = useCallback((): void => {
-    const now = current()?.document;
-    if (!now || !editable) return;
-    const was = handed.current;
-    if (same(was.nodes, now.nodes) && same(was.edges, now.edges)) return;
-    handed.current = { ...was, nodes: now.nodes, edges: now.edges };
-    give();
-  }, [current, editable, give]);
+    if (editable) give();
+  }, [editable, give]);
 
   /** Change the canvas: drawn, and handed to the app. Whether anything changed. */
   const change = useCallback(
@@ -276,7 +340,7 @@ export function useCanvasEditing({
         moveCamera(at);
       redraw();
     },
-    [current, editable, camera, viewport, moveCamera, redraw],
+    [current, editable, camera, viewport, moveCamera, redraw, setSelectedId],
   );
 
   const onChangeText = useCallback(
@@ -299,7 +363,7 @@ export function useCanvasEditing({
       }, HAND_OUT_MS);
       redraw();
     },
-    [current, editable, cameraMoved, draw, handOut, redraw],
+    [current, editable, cameraMoved, draw, handOut, redraw, setSelectedId],
   );
 
   const onHeight = useCallback(
@@ -339,7 +403,17 @@ export function useCanvasEditing({
       const card = state.getNode(s.nodeId);
       moveCamera((card && revealed(card, s.back)) ?? s.back);
     }
-  }, [current, editable, draw, handOut, focus, camera, moveCamera, revealed]);
+  }, [
+    current,
+    editable,
+    draw,
+    handOut,
+    focus,
+    camera,
+    moveCamera,
+    revealed,
+    setSelectedId,
+  ]);
 
   // Another canvas is about to take this one's place: what's being written belongs to this one.
   leaving.current = () => {
@@ -359,9 +433,30 @@ export function useCanvasEditing({
   // The canvas can stop being editable, or be another one, with a card selected.
   useEffect(() => {
     held.current = null;
+    lining.current = null;
     setSelectedId(null);
     if (session.current === null) setWriting(null);
-  }, [opened, editable]);
+  }, [opened, editable, setSelectedId]);
+
+  /** A new card joined to one, being written in: nothing's left of either if it's left empty. */
+  const addJoined = useCallback(
+    (
+      fromId: string,
+      side: EdgeSide,
+      placeOf: (state: CanvasState, from: Rect) => Rect,
+    ): void => {
+      const state = current();
+      const from = state?.getNode(fromId);
+      if (!state || !from || !editable || session.current !== null) return;
+      const place = placeOf(state, from);
+      const id = connectToNew(state, fromId, side, place, writingStep);
+      if (id === null) return;
+      cameraMoved();
+      draw();
+      beginWriting(id, true);
+    },
+    [current, editable, cameraMoved, draw, beginWriting],
+  );
 
   // ---------- The app's controls ----------
 
@@ -399,6 +494,36 @@ export function useCanvasEditing({
         finishWriting();
         addAt(at ?? null);
       },
+      add: (card, size = NEW_CARD_SIZE[card.type], at) => {
+        finishWriting();
+        const now = camera.current;
+        const view = viewport();
+        if (now === null || view === null) return;
+        let made: string | null = null;
+        change(state => {
+          const middle = toWorld(view.width / 2, view.height / 2, now);
+          made = addCard(
+            state,
+            at
+              ? { ...toWorld(at.x, at.y, now), ...size }
+              : freePlace(state, middle, size),
+            card,
+          );
+        });
+        const added = made === null ? undefined : current()?.getNode(made);
+        if (!added) return;
+        setSelectedId(added.id);
+        const to = revealed(added, now);
+        if (to) moveCamera(to);
+        focus();
+      },
+      change: (nodeId, to) => {
+        finishWriting();
+        change(state => changeCard(state, nodeId, to));
+      },
+      name: (nodeId, name) => {
+        change(state => nameGroup(state, nodeId, name));
+      },
       write: nodeId => {
         const id = the(nodeId);
         if (id !== null) beginWriting(id, false);
@@ -418,10 +543,33 @@ export function useCanvasEditing({
         const to = camera.current && revealed(card, camera.current);
         if (to) moveCamera(to);
       },
-      remove: nodeId => {
+      changeLine: (to, edgeId) => {
+        const id = edgeId ?? lineRef.current;
+        if (id !== null) change(state => changeLine(state, id, to));
+      },
+      color: (color, named) => {
+        const id = named ?? lineRef.current ?? selectedRef.current;
+        if (id === null) return;
+        change(state =>
+          state.getNode(id)
+            ? colorCard(state, id, color)
+            : changeLine(state, id, { color }),
+        );
+      },
+      bringToFront: nodeId => {
         const id = the(nodeId);
+        if (id !== null) change(state => bringToFront(state, id));
+      },
+      sendToBack: nodeId => {
+        const id = the(nodeId);
+        if (id !== null) change(state => sendToBack(state, id));
+      },
+      remove: named => {
+        const id = named ?? lineRef.current ?? selectedRef.current;
         if (id === null || session.current !== null) return;
-        change(state => state.removeNode(id));
+        change(state =>
+          state.getNode(id) ? state.removeNode(id) : state.removeEdge(id),
+        );
         if (id === selectedRef.current) setSelectedId(null);
       },
       select: nodeId => {
@@ -443,6 +591,7 @@ export function useCanvasEditing({
     };
   }, [
     addAt,
+    setSelectedId,
     beginWriting,
     finishWriting,
     change,
@@ -451,6 +600,8 @@ export function useCanvasEditing({
     editable,
     revealed,
     moveCamera,
+    viewport,
+    focus,
   ]);
 
   const history = current()?.history;
@@ -460,8 +611,8 @@ export function useCanvasEditing({
   const tell = useRef(onEditingChange);
   tell.current = onEditingChange;
   useEffect(() => {
-    tell.current?.({ selected, writing: isWriting, canUndo, canRedo });
-  }, [selected, isWriting, canUndo, canRedo]);
+    tell.current?.({ selected, line, writing: isWriting, canUndo, canRedo });
+  }, [selected, line, isWriting, canUndo, canRedo]);
 
   // ---------- The pointer ----------
 
@@ -478,11 +629,10 @@ export function useCanvasEditing({
           ? state.getNode(selectedRef.current)
           : undefined;
       if (chosen) {
-        // Its corners first, then the card in front there, then its middle (a group by its inside).
+        // Its corners and the dots a line is drawn from first, then the card in front there, then its middle (a group by its inside).
         const grab = grabAt(onScreen(chosen, now), x, y);
         if (
           grab !== null &&
-          !isSide(grab) &&
           (grab !== 'move' || hit === null || hit.id === chosen.id)
         )
           return { grab, card: chosen };
@@ -490,6 +640,30 @@ export function useCanvasEditing({
       return hit && { grab: 'move', card: hit };
     },
     [current, editable, camera],
+  );
+
+  /** The line a press at a point is on, where there's no card. */
+  const lineUnder = useCallback(
+    (x: number, y: number): CanvasEdge | null => {
+      const state = current();
+      const now = camera.current;
+      if (!state || now === null) return null;
+      const at = toWorld(x, y, now);
+      if (selectableAt(state, at.x, at.y, now.scale) !== null) return null;
+      return lineAt(state, at.x, at.y, LINE_REACH / now.scale);
+    },
+    [current, camera],
+  );
+
+  /** Selects the line there, or nothing. */
+  const selectLineAt = useCallback(
+    (x: number, y: number): CanvasEdge | null => {
+      const under = lineUnder(x, y);
+      setSelectedId(null);
+      if (under) setLineId(under.id);
+      return under;
+    },
+    [lineUnder, setSelectedId],
   );
 
   /** A press: on a card, it's selected and can be dragged from here. False when the drag is the canvas's own. */
@@ -504,10 +678,33 @@ export function useCanvasEditing({
       if (finger && what?.card.id !== selectedRef.current) return false;
       selectedRef.current = what?.card.id ?? null;
       setSelectedId(selectedRef.current);
+      if (what === null) selectLineAt(x, y);
       if (what === null || from === null || !state) return false;
+      if (isSide(what.grab))
+        lining.current = {
+          from: what.card,
+          side: what.grab,
+          tip: toWorld(x, y, from),
+          target: null,
+        };
+      const ids = new Set(movesWith(state, what.card.id).map(n => n.id));
+      const size = viewport();
+      const near =
+        what.grab === 'move' && size !== null
+          ? state
+              .getNodesInViewport({
+                ...toWorld(0, 0, from),
+                width: size.width / from.scale,
+                height: size.height / from.scale,
+              })
+              .filter(n => !ids.has(n.id))
+              .slice(0, ALIGN_WITH)
+          : [];
       held.current = {
         ...what,
-        ids: new Set(movesWith(state, what.card.id).map(n => n.id)),
+        ids,
+        near,
+        guides: [],
         from,
         down: { x, y },
         moved: { x: 0, y: 0 },
@@ -515,7 +712,16 @@ export function useCanvasEditing({
       };
       return true;
     },
-    [finishWriting, editable, grabbing, camera, current],
+    [
+      finishWriting,
+      editable,
+      grabbing,
+      camera,
+      current,
+      viewport,
+      selectLineAt,
+      setSelectedId,
+    ],
   );
 
   /** The card follows: by how far the pointer went, less what the canvas moved under it. */
@@ -523,21 +729,37 @@ export function useCanvasEditing({
     const h = held.current;
     const now = camera.current;
     if (h === null || now === null) return;
+    const drawing = lining.current;
+    if (drawing !== null) {
+      const tip = toWorld(h.down.x + h.moved.x, h.down.y + h.moved.y, now);
+      const state = current();
+      const hit = state && selectableAt(state, tip.x, tip.y, now.scale);
+      lining.current = {
+        ...drawing,
+        tip,
+        target: hit && hit.id !== drawing.from.id ? hit : null,
+      };
+      h.to = h.card;
+      redraw();
+      return;
+    }
     const dx = (h.moved.x - (now.tx - h.from.tx)) / now.scale;
     const dy = (h.moved.y - (now.ty - h.from.ty)) / now.scale;
-    h.to =
-      h.grab === 'move'
-        ? { ...h.card, x: h.card.x + dx, y: h.card.y + dy }
-        : resizedBy(h.card, h.grab as ResizeHandle, dx, dy);
+    if (h.grab === 'move') {
+      const at = { ...h.card, x: h.card.x + dx, y: h.card.y + dy };
+      const line = inLine(at, h.near, ALIGN_REACH / now.scale);
+      h.to = { ...at, x: at.x + line.dx, y: at.y + line.dy };
+      h.guides = line.guides;
+    } else h.to = resizedBy(h.card, h.grab as ResizeHandle, dx, dy);
     redraw();
-  }, [camera, redraw]);
+  }, [camera, current, redraw]);
 
   const onDrag = useCallback(
     (dx: number, dy: number): void => {
       const h = held.current;
       if (h === null) return;
       // A hand that isn't still isn't a drag.
-      if (h.to === null && Math.hypot(dx, dy) < 3) return;
+      if (h.to === null && Math.hypot(dx, dy) < CLICK_REACH) return;
       h.moved = { x: dx, y: dy };
       follow();
     },
@@ -547,6 +769,23 @@ export function useCanvasEditing({
   const onDrop = useCallback((): void => {
     const h = held.current;
     held.current = null;
+    const finished = lining.current;
+    lining.current = null;
+    if (finished !== null) {
+      const { from, side, tip, target } = finished;
+      const scale = camera.current?.scale ?? 1;
+      redraw();
+      // A dot clicked: a card joined there.
+      if (h?.to == null)
+        addJoined(from.id, side, (state, card) =>
+          newCardBeside(state, card, side),
+        );
+      else if (target !== null)
+        change(state => void connect(state, from.id, side, target.id));
+      else if (asksForCard(from, side, tip, LEAST_LINE / scale))
+        addJoined(from.id, side, (_, card) => newCardAt(card, side, tip));
+      return;
+    }
     if (h?.to == null) return;
     const to = h.to;
     change(state => {
@@ -555,7 +794,7 @@ export function useCanvasEditing({
       else setFrame(state, h.card.id, to);
     });
     redraw();
-  }, [change, redraw]);
+  }, [change, redraw, camera, addJoined]);
 
   /** Held at the edge of the view, the canvas moves along under the card. True while something is dragged. */
   const onFrame = useCallback(
@@ -576,28 +815,86 @@ export function useCanvasEditing({
     [camera, viewport, moveCamera, follow],
   );
 
-  /** A finger lifted where it went down. */
-  const onTap = useCallback(
-    (x: number, y: number): void => {
-      if (editable) setSelectedId(grabbing(x, y)?.card.id ?? null);
-    },
-    [editable, grabbing],
-  );
-
-  /** Writes in the card there, or makes one. */
-  const onDoubleClick = useCallback(
-    (x: number, y: number): void => {
+  /** The card a press at a point is on, whether or not it can be changed. */
+  const cardUnder = useCallback(
+    (x: number, y: number): CanvasNode | null => {
       const state = current();
       const now = camera.current;
-      if (!state || !editable || now === null) return;
-      held.current = null;
+      if (!state || now === null) return null;
       const at = toWorld(x, y, now);
-      const hit = selectableAt(state, at.x, at.y, now.scale);
-      if (hit === null) addAt({ x, y });
-      else if (hit.type === 'text') beginWriting(hit.id, false);
+      return heldAt(state, at.x, at.y, now.scale, editable);
     },
-    [current, camera, editable, addAt, beginWriting],
+    [current, camera, editable],
   );
+
+  /** Opens a card: a text card to be written in where that can be done, any other as the app does. */
+  const open = useCallback(
+    (card: CanvasNode): void => {
+      if (editable && card.type === 'text') beginWriting(card.id, false);
+      else onActivate?.(card);
+    },
+    [onActivate, editable, beginWriting],
+  );
+
+  /** A click: in a canvas that's only viewed it opens the card there. A finger selects as it's lifted; a mouse has as it pressed. */
+  const onClick = useCallback(
+    (x: number, y: number, finger: boolean): void => {
+      if (!editable) {
+        const hit = cardUnder(x, y);
+        if (hit !== null) open(hit);
+        return;
+      }
+      if (!finger) return;
+      const hit = grabbing(x, y)?.card ?? null;
+      if (hit) setSelectedId(hit.id);
+      else selectLineAt(x, y);
+    },
+    [editable, cardUnder, open, grabbing, selectLineAt, setSelectedId],
+  );
+
+  /** Opens the card there, or makes one. */
+  const onDoubleClick = useCallback(
+    (x: number, y: number): void => {
+      // Only viewed, its first click has opened it.
+      if (!editable) return;
+      held.current = null;
+      const hit = cardUnder(x, y);
+      if (hit !== null) open(hit);
+      else if (lineUnder(x, y) === null) addAt({ x, y });
+    },
+    [cardUnder, open, editable, addAt, lineUnder],
+  );
+
+  /** What a menu asked for at a point is for: the card or the line there, selected, or the canvas. */
+  const onMenu = useCallback(
+    (
+      x: number,
+      y: number,
+    ): { card: CanvasNode | null; line: CanvasEdge | null } => {
+      held.current = null;
+      lining.current = null;
+      finishWriting();
+      const card = cardUnder(x, y);
+      if (editable) setSelectedId(card?.id ?? null);
+      const under = card === null && editable ? selectLineAt(x, y) : null;
+      redraw();
+      return { card, line: under };
+    },
+    [finishWriting, cardUnder, editable, redraw, selectLineAt, setSelectedId],
+  );
+
+  /** The selected card, and where it is in the view, for a menu asked for with the keyboard. */
+  const selectedOnScreen = useCallback((): {
+    card: CanvasNode;
+    at: Rect;
+  } | null => {
+    const now = camera.current;
+    const card =
+      selectedRef.current === null
+        ? undefined
+        : current()?.getNode(selectedRef.current);
+    return card && now !== null ? { card, at: onScreen(card, now) } : null;
+  }, [camera, current]);
 
   // ---------- What's drawn ahead of the document ----------
 
@@ -615,7 +912,8 @@ export function useCanvasEditing({
         );
         return needed === node.height ? node : { ...node, height: needed };
       }
-      if (h?.to == null || !h.ids.has(node.id)) return node;
+      if (h?.to == null || lining.current !== null || !h.ids.has(node.id))
+        return node;
       if (h.grab !== 'move') return { ...node, ...frameOf(h.to) };
       return {
         ...node,
@@ -626,7 +924,10 @@ export function useCanvasEditing({
   }, []);
 
   return {
-    selectedId: editable ? (selected?.id ?? null) : null,
+    selectedId: editable ? selected?.id ?? null : null,
+    lineId: editable ? line?.id ?? null : null,
+    lining: () => lining.current,
+    guides: () => held.current?.guides ?? [],
     /** The card being written in now: it can become another one, kept beside what came in. */
     writtenId: () => session.current?.nodeId ?? null,
     writing,
@@ -639,8 +940,11 @@ export function useCanvasEditing({
     onDrag,
     onDrop,
     onFrame,
-    onTap,
+    onClick,
     onDoubleClick,
+    onMenu,
+    open,
+    selectedOnScreen,
   };
 }
 
@@ -650,4 +954,3 @@ const frameOf = ({ x, y, width, height }: Rect): Rect => ({
   width,
   height,
 });
-

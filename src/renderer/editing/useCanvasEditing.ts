@@ -99,7 +99,7 @@ interface Options {
   minScale: number;
   /** What the host's bars cover at the top and bottom, in points. */
   insets: {top: number; bottom: number};
-  animateCamera: (tx: number, ty: number, s: number, done?: () => void) => void;
+  animateCamera: (tx: number, ty: number, s: number, onEnd?: () => void) => void;
   /** The camera is the reader's from here (no fit re-applied on a resize). */
   cameraMoved: () => void;
   onEditingChange?: (state: CanvasEditingState) => void;
@@ -284,7 +284,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const there = to.tx === back.tx && to.ty === back.ty && to.s === back.s;
     setWriting({nodeId, text: node.text, card: node, at: to, back, shown: there});
     cameraMoved();
-    if (!there) animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w ? {...w, shown: true} : w)));
+    // There, or stopped on the way: never seen, the editor couldn't take the keyboard either.
+    if (!there) animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w?.nodeId === nodeId ? {...w, shown: true} : w)));
   }, [current, editable, camera, animateCamera, cameraMoved, setSelectedId, mouse, leftInset, minScale]);
 
   const onChangeText = useCallback((text: string) => {

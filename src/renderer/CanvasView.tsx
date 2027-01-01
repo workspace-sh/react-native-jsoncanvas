@@ -536,6 +536,8 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
   // dumb-and-reliable path: ~18 bridge crossings over a 300ms animation,
   // perf-irrelevant for one-shot button-press animations.
   const animFrameRef = useRef<number | null>(null);
+  /** What waits for the move in hand to be over. */
+  const animEndRef = useRef<(() => void) | null>(null);
 
   const cancelCameraAnim = useCallback(() => {
     if (animFrameRef.current != null) {
@@ -547,10 +549,16 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
     // re-sets to true immediately after calling this, so the in-flight
     // re-click flow is unaffected.
     isCameraAnimating.value = false;
+    const ended = animEndRef.current;
+    animEndRef.current = null;
+    ended?.();
   }, [isCameraAnimating]);
 
-  const animateCamera = useCallback((toTx: number, toTy: number, toScale: number, durationMs: number = CAMERA_ANIM_DURATION_MS, onArrive?: () => void) => {
+  // `onEnd` is called once, when the camera is there or has been stopped on
+  // its way: what waits for it must never wait for good.
+  const animateCamera = useCallback((toTx: number, toTy: number, toScale: number, durationMs: number = CAMERA_ANIM_DURATION_MS, onEnd?: () => void) => {
     cancelCameraAnim();
+    animEndRef.current = onEnd ?? null;
     animCancelled.value = false;
     // Reveal the Picture overlay for the duration of this tween (#35).
     // Cleared in every exit path below: cancel (gesture takeover) AND
@@ -581,8 +589,7 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
       // Worklet-set cancel flag from pinch / pan onStart. Interrupts the
       // animation so the gesture takes over from the visible position.
       if (animCancelled.value) {
-        animFrameRef.current = null;
-        isCameraAnimating.value = false;
+        cancelCameraAnim();
         return;
       }
       const elapsed = Date.now() - startTime;
@@ -608,7 +615,7 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
         // the dead-zone threshold.
         updateBounds(toTx, toTy, toScale);
         saveViewState({tx: toTx, ty: toTy, s: toScale});
-        onArrive?.();
+        cancelCameraAnim();
       }
     };
     animFrameRef.current = requestAnimationFrame(tick);
@@ -688,7 +695,7 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
     lastActionRef.current = 'manual';
   }, []);
   const moveCamera = useCallback(
-    (tx: number, ty: number, s: number, onArrive?: () => void) => animateCamera(tx, ty, s, CAMERA_ANIM_DURATION_MS, onArrive),
+    (tx: number, ty: number, s: number, onEnd?: () => void) => animateCamera(tx, ty, s, CAMERA_ANIM_DURATION_MS, onEnd),
     [animateCamera],
   );
   const camera = useMemo(

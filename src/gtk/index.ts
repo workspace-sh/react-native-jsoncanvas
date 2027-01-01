@@ -7,6 +7,7 @@
 export {
   CanvasView,
   useCanvasColorScheme,
+  type CanvasMenuRequest,
   type ColorScheme,
 } from './CanvasView.js';
 export {
@@ -33,3 +34,11 @@ export type {
   CanvasTextEditorProps,
 } from './useCanvasEditing.js';
 export { parseCanvas, serializeCanvas } from '../core/index.js';
+export {
+  arrowsOf,
+  isImageFile,
+  type Arrows,
+  type CanvasEdge,
+  type CanvasNode,
+  type NewCard,
+} from '../core/index.js';
