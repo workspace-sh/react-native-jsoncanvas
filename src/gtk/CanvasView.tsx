@@ -199,8 +199,12 @@ export function CanvasView({
   onMenu?: (request: CanvasMenuRequest) => void;
   /** A card other than text was double-clicked, or Enter pressed on it: a file or a link to open, a group to name. */
   onActivate?: (card: CanvasNode) => void;
-  /** Where the picture of a file card is on this device; null for one that isn't to be shown. Left out, none is. */
-  picturePath?: (file: string) => string | null;
+  /**
+   * Where the picture of a file card is on this device; null for one that isn't
+   * to be shown, undefined while that isn't known yet. Left out, none is. Give
+   * a new function when an answer changes, and the canvas is drawn again.
+   */
+  picturePath?: (file: string) => string | null | undefined;
   ref?: Ref<CanvasEditor>;
   label?: string;
   /** Where this document was last left. Applied once, at the first draw. */
