@@ -1,5 +1,5 @@
 import {createCanvasState} from '../../core';
-import {edgeScroll, grabAt, revealCamera, selectableAt, writingCamera} from '../editing/hits';
+import {edgeScroll, grabAt, heldAt, revealCamera, selectableAt, writingCamera} from '../editing/hits';
 
 const text = (id: string, x: number, y: number) => ({id, type: 'text' as const, x, y, width: 100, height: 60, text: id});
 
@@ -28,6 +28,31 @@ describe('selectableAt', () => {
   it('takes the edge as wide on screen at any zoom', () => {
     expect(selectableAt(state, 50, 500, 1)).toBeNull();
     expect(selectableAt(state, 50, 500, 0.2)?.id).toBe('g');
+  });
+});
+
+describe('heldAt', () => {
+  const state = createCanvasState({
+    nodes: [
+      {id: 'g', type: 'group', x: 0, y: 0, width: 1000, height: 1000, label: 'Plans'},
+      text('under', 150, 130),
+      {...text('over', 100, 100), width: 300, height: 200},
+    ],
+    edges: [],
+  });
+
+  it('is a group by its name, where the canvas can be edited', () => {
+    expect(heldAt(state, 30, -20, 1, true)?.id).toBe('g');
+    expect(heldAt(state, 500, 500, 1, true)).toBeNull();
+  });
+
+  it('is the card in front, however small the one under it', () => {
+    expect(heldAt(state, 200, 160, 1, true)?.id).toBe('over');
+    expect(heldAt(state, 200, 160, 1, false)?.id).toBe('over');
+  });
+
+  it('is the group around it, where the canvas can only be read', () => {
+    expect(heldAt(state, 500, 500, 1, false)?.id).toBe('g');
   });
 });
 

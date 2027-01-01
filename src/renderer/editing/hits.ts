@@ -27,6 +27,15 @@ export function selectableAt(state: CanvasState, x: number, y: number, scale: nu
   return near.length > 0 ? near.reduce((a, b) => (a.width * a.height <= b.width * b.height ? a : b)) : null;
 }
 
+/**
+ * What a hold at a point is on: in a canvas that can be edited, what a tap
+ * there selects (a group by its name or its edge, as its inside is where new
+ * cards go). In one that can't, the front-most card, or the group around it.
+ */
+export function heldAt(state: CanvasState, x: number, y: number, scale: number, editable: boolean): CanvasNode | null {
+  return editable ? selectableAt(state, x, y, scale) : cardAt(state, x, y);
+}
+
 /** A group's label stands on its top edge: about this high, with the gap. */
 const LABEL_HEIGHT = 34;
 /** About how wide a label is. */
