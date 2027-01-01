@@ -185,6 +185,13 @@ interface Props {
   /** A card that isn't text was double-clicked, in a canvas that can be edited (the Mac): a host opens its file, or names the group. */
   onNodeOpen?: (node: CanvasNode) => void;
   /**
+   * A card was tapped, or clicked on the Mac, in a canvas that's only read:
+   * a host opens what it points to. It's told at once, so return true when
+   * something was done: a second tap soon after is then neither another
+   * press nor a double-tap to zoom.
+   */
+  onNodePress?: (node: CanvasNode) => boolean;
+  /**
    * A strip along the view's left edge, in points, where a drag doesn't pan
    * the canvas but is left to the system: iOS's swipe back, when the canvas
    * is a screen in a navigation stack. Taps and pinches there still reach
@@ -293,7 +300,7 @@ const CAMERA_ANIM_DURATION_MS = 300;
  * break rendering). Content changes flow through React reconciliation via
  * useMemo/useLayoutEffect on the content prop.
  */
-export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, onLineContextMenu, onCanvasContextMenu, onNodeOpen, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
+export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, onLineContextMenu, onCanvasContextMenu, onNodeOpen, onNodePress, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
   // `useWindowDimensions` returns the whole application window — on desktop
   // that includes the sidebar pane that sits to the left of the canvas
   // viewport. Computing "centre" against full-window dimensions lands the
@@ -672,10 +679,15 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   const placeKept = useCallback(() => saveViewState(), [saveViewState]);
   const keys = useRef<CanvasKeysHandle>(null);
   const onPressed = useCallback(() => keys.current?.focus(), []);
+  // A picture that waits to be loaded takes the tap itself: it asks for it.
+  const pressNode = useCallback(
+    (node: CanvasNode) => !(remoteImages?.ask && node.type === 'file' && waitingFor(node, remoteImages) !== null) && (onNodePress?.(node) ?? false),
+    [remoteImages, onNodePress],
+  );
   const editing = useCanvasEditing({
     editable: editable && canvasState !== null, doc, camera, viewport, minScale: MIN_SCALE, insets: editingInsets,
     animateCamera: moveCamera, cameraMoved, onEditingChange, onFeedback,
-    mouse: Platform.OS === 'macos', doubleClickMs: doubleTapMaxDelayMs ?? 500, leftInset, placeKept, onNodeOpen, onPressed,
+    mouse: Platform.OS === 'macos', doubleClickMs: doubleTapMaxDelayMs ?? 500, leftInset, placeKept, onNodeOpen, onNodePress: pressNode, onPressed,
   });
   const editorRef = useRef(editing.editor);
   editorRef.current = editing.editor;
@@ -1347,6 +1359,10 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   // input as a pan, preserving pan responsiveness. Pinch runs simultaneous to
   // both — pinching never blocks tap detection at gesture-handler level
   // (handleDoubleTap also gates on isPinching for in-flight pinch frames).
+  const {tookTap} = editing;
+  const onTwice = useCallback((wx: number, wy: number) => {
+    if (!tookTap()) handleDoubleTap(wx, wy);
+  }, [tookTap, handleDoubleTap]);
   const tapGesture = useMemo(() => {
     let g = Gesture.Tap()
       .numberOfTaps(2)
@@ -1365,19 +1381,19 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
       if (Platform.OS === 'macos') return;
       const wx = (event.x - translateX.value) / scale.value;
       const wy = (event.y - translateY.value) / scale.value;
-      scheduleOnRN(handleDoubleTap, wx, wy);
+      scheduleOnRN(onTwice, wx, wy);
     });
-  }, [translateX, translateY, scale, handleDoubleTap, doubleTapMaxDelayMs]);
+  }, [translateX, translateY, scale, onTwice, doubleTapMaxDelayMs]);
 
   // In a canvas that can be edited, a drag that starts on the selected card is
   // the card's, before the canvas's own (it gives way at once when it starts
   // anywhere else), and a single tap selects, beside the double-tap: neither
-  // waits for the other.
+  // waits for the other. In one that's only read, that tap is the host's.
   const {tapGesture: selectGesture, dragGesture, selection: selected} = editing;
   const gesture = useMemo(
     () => editable
       ? Gesture.Simultaneous(pinchGesture, selectGesture, askGesture, Gesture.Race(tapGesture, Gesture.Exclusive(dragGesture, panGesture), longPressGesture))
-      : Gesture.Simultaneous(pinchGesture, askGesture, Gesture.Race(tapGesture, panGesture, longPressGesture)),
+      : Gesture.Simultaneous(pinchGesture, selectGesture, askGesture, Gesture.Race(tapGesture, panGesture, longPressGesture)),
     [editable, panGesture, pinchGesture, tapGesture, longPressGesture, selectGesture, askGesture, dragGesture],
   );
 
