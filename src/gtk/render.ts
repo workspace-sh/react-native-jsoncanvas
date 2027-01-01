@@ -31,6 +31,7 @@ import type {
   EdgeSide,
   Rect,
 } from '../core/types.js';
+import type { Guide } from '../core/arranging.js';
 import { sideTowards } from '../core/lines.js';
 import { DOT_AWAY } from '../core/hits.js';
 import type { Lining } from './useCanvasEditing.js';
@@ -66,6 +67,10 @@ function colorOf(color: string | undefined): Rgb {
   const [h, s, l] = PRESETS[color ?? '0'] ?? PRESETS['0']!;
   return hslToRgb(h, s, l);
 }
+
+/** The canvas's own colour. */
+const background = (dark: boolean): Rgb =>
+  dark ? [0.11, 0.11, 0.12] : [0.98, 0.98, 0.98];
 
 /**
  * The same hue, moved away from the background, for a card's fill.
@@ -352,10 +357,7 @@ export function drawCanvas(
   accent: Rgb = [0.21, 0.52, 0.89],
 ): void {
   const dark = scheme === 'dark';
-  ctx.setSourceRgba(
-    ...(dark ? ([0.11, 0.11, 0.12] as Rgb) : ([0.98, 0.98, 0.98] as Rgb)),
-    1,
-  );
+  ctx.setSourceRgba(...background(dark), 1);
   ctx.paint();
 
   ctx.save();
@@ -414,6 +416,9 @@ export function drawCanvas(
     const [sr, sg, sb] = colorOf(node.color);
 
     roundedRect(ctx, node.x, node.y, node.width, node.height, 8);
+    // A tint over the canvas's own colour, and solid: a card covers what's under it.
+    ctx.setSourceRgba(...background(dark), 1);
+    ctx.fillPreserve();
     ctx.setSourceRgba(fr, fg, fb, dark ? 0.55 : 0.25);
     ctx.fill();
     if (picture !== null) drawPicture(ctx, picture, node);
@@ -449,6 +454,31 @@ function drawHalo(
   ctx.newPath();
   ctx.moveTo(a.x, a.y);
   ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
+  ctx.stroke();
+}
+
+/** The guides a moved card is in line by, a pixel wide at every zoom. */
+export function drawGuides(
+  ctx: cairo.Context,
+  guides: readonly Guide[],
+  camera: Camera,
+  accent: Rgb,
+): void {
+  if (guides.length === 0) return;
+  const x = (at: number) => Math.round(at * camera.scale + camera.tx) + 0.5;
+  const y = (at: number) => Math.round(at * camera.scale + camera.ty) + 0.5;
+  ctx.newPath();
+  for (const guide of guides) {
+    if ('x' in guide) {
+      ctx.moveTo(x(guide.x), y(guide.from));
+      ctx.lineTo(x(guide.x), y(guide.to));
+    } else {
+      ctx.moveTo(x(guide.from), y(guide.y));
+      ctx.lineTo(x(guide.to), y(guide.y));
+    }
+  }
+  ctx.setSourceRgba(...accent, 1);
+  ctx.setLineWidth(1);
   ctx.stroke();
 }
 
@@ -597,10 +627,7 @@ export function drawMinimap(
 
   ctx.save();
   roundedRect(ctx, x0, y0, box.width, box.height, MINIMAP.radius);
-  ctx.setSourceRgba(
-    ...(dark ? ([0.11, 0.11, 0.12] as Rgb) : ([0.98, 0.98, 0.98] as Rgb)),
-    0.96,
-  );
+  ctx.setSourceRgba(...background(dark), 0.96);
   ctx.fillPreserve();
   ctx.setSourceRgba(
     ...(dark
