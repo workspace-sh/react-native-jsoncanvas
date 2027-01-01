@@ -3,7 +3,7 @@ import {View, Text, Platform, StyleSheet, useColorScheme, useWindowDimensions, t
 import {GestureDetector, Gesture} from 'react-native-gesture-handler';
 import {useSharedValue, withDecay, cancelAnimation, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
-import {cardAt, lineAt, webPictures, type CanvasNode, type CanvasEdge} from '../core';
+import {cardAt, lineAt, webPictures, type CanvasNode, type CanvasEdge, type PicturePath} from '../core';
 import {nodeContents} from './nodeContents';
 import {cameraActionForResize} from './keepCameraOnResize';
 import {fitCamera} from './fitCamera';
@@ -51,6 +51,13 @@ interface Props {
   content: string;
   /** Directory containing the canvas file, used to resolve relative paths. */
   basePath?: string;
+  /**
+   * Where each picture kept in files is, for a host that finds them its own
+   * way: asked in place of `basePath`, with the `file` of an image's card or a
+   * group's `background`. Give a new function when an answer changes, and the
+   * canvas is drawn again.
+   */
+  picturePath?: PicturePath;
   /** Saved view state to restore (pan/zoom position). */
   initialViewState?: ViewState;
   /** Called when the view state changes (for persistence). */
@@ -302,7 +309,7 @@ const CAMERA_ANIM_WAIT_FRAMES = 10;
  * break rendering). Content changes flow through React reconciliation via
  * useMemo/useLayoutEffect on the content prop.
  */
-export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, onLineContextMenu, onCanvasContextMenu, onNodeOpen, onNodePress, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
+export function CanvasView({content, basePath, picturePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, onLineContextMenu, onCanvasContextMenu, onNodeOpen, onNodePress, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
   // `useWindowDimensions` returns the whole application window — on desktop
   // that includes the sidebar pane that sits to the left of the canvas
   // viewport. Computing "centre" against full-window dimensions lands the
@@ -1473,7 +1480,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             camera={camera}
             viewportWidth={viewportWidth}
             viewportHeight={viewportHeight}
-            basePath={basePath}
+            basePath={picturePath ?? basePath}
             hoveredFileNodeId={hoveredFileNodeId}
             imageNames={imageNames}
             remoteImages={remoteImages}

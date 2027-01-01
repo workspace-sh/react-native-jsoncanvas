@@ -1,4 +1,4 @@
-import {siteOf, webPictureOf, type CanvasNode} from '../../core';
+import {siteOf, webPictureOf, type CanvasNode, type PicturePath} from '../../core';
 import {resolveFileUri} from './resolveFileUri';
 
 /**
@@ -24,11 +24,16 @@ export function waitingFor(node: CanvasNode, remoteImages: RemoteImages | undefi
 
 /**
  * Where a node's picture is loaded from, or null when it has none, it can't be
- * found, or it waits. Every picture drawn, live or recorded, comes through here.
+ * found, or it waits; undefined while it's being looked for. `basePath` is the
+ * canvas's folder, or what says where each picture is. Every picture drawn,
+ * live or recorded, comes through here.
  */
-export function pictureUri(node: CanvasNode, basePath: string | undefined, remoteImages: RemoteImages | undefined): string | null {
+export function pictureUri(node: CanvasNode, basePath: string | PicturePath | undefined, remoteImages: RemoteImages | undefined): string | null | undefined {
   const file = node.type === 'group' ? node.background : node.type === 'file' ? node.file : undefined;
-  return !file || waitingFor(node, remoteImages) !== null ? null : resolveFileUri(file, basePath);
+  if (!file || waitingFor(node, remoteImages) !== null) return null;
+  if (typeof basePath !== 'function') return resolveFileUri(file, basePath);
+  const path = webPictureOf(node) ?? basePath(file);
+  return path == null ? path : resolveFileUri(path);
 }
 
 /** What a card whose picture waits says in its place. */

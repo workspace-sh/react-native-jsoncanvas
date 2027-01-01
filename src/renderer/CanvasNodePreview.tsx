@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {useColorScheme} from 'react-native';
 import {Canvas, Group, Picture, type SkPicture} from 'react-native-skia';
-import type {CanvasEdge, CanvasNode, FileNode, GroupNode} from '../core';
+import type {CanvasEdge, CanvasNode, FileNode, GroupNode, PicturePath} from '../core';
 import {resolveScheme} from './theme';
 import {FONT_SIZE} from './typography';
 import {GROUP_LABEL} from './metrics';
@@ -22,6 +22,8 @@ export interface CanvasNodePreviewProps {
   edges?: CanvasEdge[];
   /** Directory containing the .canvas file, for the nodes' images. */
   basePath?: string;
+  /** The canvas's own: where its pictures are, in place of `basePath`. */
+  picturePath?: PicturePath;
   /** The room the preview has, in points: it's drawn as large as fits, up to twice its size on the canvas. */
   maxWidth: number;
   maxHeight: number;
@@ -65,8 +67,9 @@ export function canvasNodePreviewSize(nodes: CanvasNode[], maxWidth: number, max
  * menu on iOS). The library draws the card; where it goes and what the
  * menu offers are the host's.
  */
-export function CanvasNodePreview({nodes, edges = [], basePath, maxWidth, maxHeight, imageNames = 'onReveal', remoteImages, onReady}: CanvasNodePreviewProps) {
+export function CanvasNodePreview({nodes, edges = [], basePath: folder, picturePath, maxWidth, maxHeight, imageNames = 'onReveal', remoteImages, onReady}: CanvasNodePreviewProps) {
   const colorScheme = resolveScheme(useColorScheme());
+  const basePath = picturePath ?? folder;
   const [picture, setPicture] = useState<SkPicture | null>(null);
   const bounds = useMemo(() => previewBounds(nodes), [nodes]);
   const size = useMemo(() => canvasNodePreviewSize(nodes, maxWidth, maxHeight), [nodes, maxWidth, maxHeight]);

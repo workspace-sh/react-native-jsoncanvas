@@ -1,6 +1,6 @@
 import React, {memo} from 'react';
 import {Image, ImageSVG, useImage, Group, rect, fitbox, type SkSVG, type SkImage} from 'react-native-skia';
-import type {FileNode} from '../../core';
+import type {FileNode, PicturePath} from '../../core';
 import {devFlags} from '../devFlags';
 import {pictureUri, waitingFor, type RemoteImages} from '../utils/remoteImages';
 import {useValidatedSvg, getBrokenImageSvg, type ValidatedSvg} from '../utils/useValidatedSvg';
@@ -11,8 +11,8 @@ interface Props {
   node: FileNode;
   offsetX: number;
   offsetY: number;
-  /** Directory containing the .canvas file — used to resolve relative `file` paths. */
-  basePath?: string;
+  /** Directory containing the .canvas file, to resolve relative `file` paths against, or what says where each is. */
+  basePath?: string | PicturePath;
   /** Whether image names show in the card, so whether room is left for one. */
   imageNames?: ImageNames;
   remoteImages?: RemoteImages;
@@ -76,11 +76,15 @@ function BrokenImage({x, y, w, h}: {x: number; y: number; w: number; h: number})
   return renderSvg(broken.svg, broken.intrinsicWidth, broken.intrinsicHeight, x, y, w, h);
 }
 
+/** Nothing is drawn here for a picture the host is still looking for, or says isn't there: that card says its file's name (`cardLabel`). */
+const isLeftOut = (uri: string | null | undefined, basePath: Props['basePath']): boolean => uri === undefined || (uri === null && typeof basePath === 'function');
+
 function SkiaRasterImage({node, offsetX, offsetY, basePath, imageNames, remoteImages}: Props) {
   const uri = pictureUri(node, basePath, remoteImages);
-  const image: SkImage | null = useImage(uri);
+  const image: SkImage | null = useImage(uri ?? null);
   const {x, y, w, h} = destBox(node, offsetX, offsetY, imageNames);
   if (w === 0 || h === 0) return null;
+  if (isLeftOut(uri, basePath)) return null;
 
   // No URI (relative path with no basePath) is a known-failed load — show the
   // placeholder rather than rendering nothing, so users can see which nodes
@@ -105,9 +109,10 @@ function SkiaRasterImage({node, offsetX, offsetY, basePath, imageNames, remoteIm
 
 function SkiaSvgImage({node, offsetX, offsetY, basePath, imageNames, remoteImages}: Props) {
   const uri = pictureUri(node, basePath, remoteImages);
-  const result: ValidatedSvg | null = useValidatedSvg(uri);
+  const result: ValidatedSvg | null = useValidatedSvg(uri ?? null);
   const {x, y, w, h} = destBox(node, offsetX, offsetY, imageNames);
   if (w === 0 || h === 0) return null;
+  if (isLeftOut(uri, basePath)) return null;
 
   if (result === null) return null; // still loading
   if (!result.valid) return <BrokenImage x={x} y={y} w={w} h={h} />;
