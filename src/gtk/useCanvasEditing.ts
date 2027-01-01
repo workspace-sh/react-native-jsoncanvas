@@ -60,8 +60,8 @@ import {
   revealCamera,
   selectableAt,
   type Grab,
-} from '../renderer/editing/hits.js';
-import type { useCanvasDocument } from '../renderer/editing/useCanvasDocument.js';
+} from '../core/hits.js';
+import type { useCanvasDocument } from '../core/useCanvasDocument.js';
 import { MIN_SCALE, type Camera } from './render.js';
 import { textCardHeight } from './text.js';
 

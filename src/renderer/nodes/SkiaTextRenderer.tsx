@@ -10,7 +10,7 @@ import {hasCallouts, parseCallouts, getHeader, getFooter, getCenteredCallout} fr
 import {getMutedTextColor, getTextColor, type ColorScheme} from '../theme';
 import {NODE, ZONE} from '../metrics';
 import {H4, SYSTEM_FONT, type FontConfig} from '../typography';
-import {parseToSegments, toPlainText} from '../markdown';
+import {parseToSegments, toPlainText} from '../../core/markdown';
 import {buildParagraph, getParagraphColours} from '../paragraphBuilder';
 import {shapeClipPath} from './shapes';
 

@@ -1,5 +1,5 @@
 import type {CanvasNode} from '../core/types';
-import {toPlainText} from './markdown';
+import {toPlainText} from '../core/markdown';
 
 /** What a node says, as a reader would search it: a card's text, a file's or link's name, a group's label. */
 function searchableText(node: CanvasNode): string {
