@@ -24,7 +24,7 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   colorScheme: ColorScheme;
   renderEditor?: (editor: CanvasTextEditorProps) => React.ReactNode;
   onChangeText: (text: string) => void;
-  onFinish: () => void;
+  onFinish: (x: number, y: number) => void;
 }) {
   const {card, shown, at} = writing;
   const keyboardTop = useKeyboardTop(viewport.height);
@@ -50,7 +50,7 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   return (
     <>
       {/* With an editor of its own, a host has its own Done: one is enough to be read out. */}
-      <Pressable style={StyleSheet.absoluteFill} onPress={onFinish} accessible={!renderEditor} accessibilityRole="button" accessibilityLabel="Done" />
+      <Pressable style={StyleSheet.absoluteFill} onPress={event => onFinish(event.nativeEvent.locationX, event.nativeEvent.locationY)} accessible={!renderEditor} accessibilityRole="button" accessibilityLabel="Done" />
       <Animated.View
         style={[
           styles.card,

@@ -513,6 +513,19 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     else if (!onLine) addAt({x: px, y: py});
     return true;
   }, [doubleClickMs, editable, beginWriting, addAt]);
+  /** Pressed beside the card that's written in: that ends it, and with a mouse the press is on what it's on, as any click is. */
+  const finishAt = useCallback((px: number, py: number) => {
+    finishWriting();
+    const state = current();
+    if (!mouse || !state) return;
+    const s = camera.scale.value;
+    lastClick.current = {at: Date.now(), x: px, y: py};
+    const at = {x: (px - camera.translateX.value) / s, y: (py - camera.translateY.value) / s};
+    const hit = selectableAt(state, at.x, at.y, s);
+    select(hit?.id ?? null);
+    const under = hit ? null : lineAt(state, at.x, at.y, LINE_REACH / s);
+    if (under) setLineId(under.id);
+  }, [finishWriting, current, mouse, camera, select]);
   const onTap = useCallback((px: number, py: number) => {
     const state = current();
     if (!state || session.current) return;
@@ -883,6 +896,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     onChangeText,
     onDrawn,
     onLongPress,
+    finishAt,
     editor,
     tapGesture,
     dragGesture,

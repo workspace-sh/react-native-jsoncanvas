@@ -1477,7 +1477,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
           colorScheme={colorScheme}
           renderEditor={renderTextEditor}
           onChangeText={editing.onChangeText}
-          onFinish={editing.editor.finishWriting}
+          onFinish={editing.finishAt}
         />
       )}
       </CanvasKeys>
