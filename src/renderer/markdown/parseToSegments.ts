@@ -16,7 +16,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkFrontmatter from 'remark-frontmatter';
 import {fromHtml} from 'hast-util-from-html';
-import type {Root, Content, PhrasingContent} from 'mdast';
+import type {Root, Content, List, ListItem, PhrasingContent} from 'mdast';
 import type {TextSegment, SegmentStyle} from './types';
 
 // ---------- Style presets ----------
@@ -29,6 +29,20 @@ const H4: SegmentStyle = {fontSize: 13, lineHeight: 18, fontWeight: 'bold'};
 const CODE: SegmentStyle = {fontSize: 12, lineHeight: 17, fontFamily: 'Menlo'};
 
 const HEADING_STYLES: SegmentStyle[] = [H1, H1, H2, H3, H4, H4, H4];
+
+// ---------- Pictures ----------
+
+/** What's drawn for a picture in a text, which isn't drawn itself: its own words, or its file's name. */
+function pictureWords(alt: unknown, url: unknown): string {
+  if (typeof alt === 'string' && alt.trim() !== '') return alt;
+  if (typeof url !== 'string' || url.startsWith('data:')) return '';
+  const name = url.replace(/[?#].*$/, '').split('/').pop() ?? '';
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
 
 // ---------- HTML text extraction ----------
 
@@ -45,7 +59,7 @@ function htmlToText(html: string): string {
 
   const walk = (node: unknown): void => {
     if (!node || typeof node !== 'object') return;
-    const n = node as {type?: string; tagName?: string; value?: string; children?: unknown[]};
+    const n = node as {type?: string; tagName?: string; value?: string; properties?: {alt?: unknown; src?: unknown}; children?: unknown[]};
     if (n.type === 'text' && typeof n.value === 'string') {
       out.push(n.value);
       return;
@@ -53,6 +67,10 @@ function htmlToText(html: string): string {
     if (n.type === 'element') {
       if (n.tagName === 'br') {
         out.push('\n');
+        return;
+      }
+      if (n.tagName === 'img') {
+        out.push(pictureWords(n.properties?.alt, n.properties?.src));
         return;
       }
       if (Array.isArray(n.children)) for (const c of n.children) walk(c);
@@ -116,7 +134,17 @@ function walkInline(nodes: PhrasingContent[], baseStyle: SegmentStyle, segments:
         break;
       }
       case 'image': {
-        // Strip images
+        const words = pictureWords(node.alt, node.url);
+        if (words) segments.push({text: words, style: baseStyle});
+        break;
+      }
+      case 'imageReference': {
+        const words = pictureWords(node.alt, node.label ?? node.identifier);
+        if (words) segments.push({text: words, style: baseStyle});
+        break;
+      }
+      case 'break': {
+        segments.push({text: '\n', style: baseStyle});
         break;
       }
       case 'html': {
@@ -172,6 +200,49 @@ function joinedRuns(runs: TextSegment[], block: SegmentStyle): TextSegment[] {
   });
 }
 
+// ---------- Lists ----------
+
+/** How far in each list inside a list is. Spaces, as a paragraph's text has no margins of its own. */
+const INSIDE = '    ';
+
+/** What goes before a list item: its number or bullet, and for a task whether it's done. */
+function markerOf(list: List, item: ListItem, index: number): string {
+  const task = typeof item.checked === 'boolean' ? (item.checked ? '☑ ' : '☐ ') : '';
+  if (list.ordered) return `${(list.start ?? 1) + index}. ${task}`;
+  return task || '• ';
+}
+
+/** A list's items, each on a line of its own with all that's in it: more paragraphs, quotes, code, other lists. */
+function walkList(list: List, depth: number, segments: TextSegment[]): void {
+  const before = INSIDE.repeat(depth);
+  list.children.forEach((item, index) => {
+    const marker = before + markerOf(list, item, index);
+    const [first] = item.children;
+    // Nothing of its own to go before: the marker has the line.
+    if (!first || first.type === 'list') segments.push({text: marker, style: BODY, block: BODY});
+    for (const child of item.children) {
+      if (child.type === 'list') {
+        walkList(child, depth + 1, segments);
+        continue;
+      }
+      const inside: TextSegment[] = [];
+      if (child.type === 'paragraph') {
+        const runs: TextSegment[] = [];
+        walkInline(child.children, BODY, runs);
+        if (runs.length === 0) runs.push({text: '', style: BODY});
+        inside.push(...joinedRuns(runs.map(run => ({...run, text: run.text.replace(/\n/g, `\n${before}`)})), BODY));
+      } else walkTree([child], inside);
+      let starts = true;
+      inside.forEach((seg, i) => {
+        const lead = !starts ? '' : child === first && i === 0 ? marker : before + INSIDE;
+        starts = !seg.inline;
+        // All one block: no blank lines inside an item.
+        segments.push({...seg, text: lead + seg.text, block: BODY});
+      });
+    }
+  });
+}
+
 // ---------- Block-level walking ----------
 
 function walkTree(nodes: Content[], segments: TextSegment[]): void {
@@ -191,37 +262,34 @@ function walkTree(nodes: Content[], segments: TextSegment[]): void {
       }
 
       case 'list': {
-        for (let i = 0; i < node.children.length; i++) {
-          const item = node.children[i];
-          const prefix = node.ordered ? `${(node.start ?? 1) + i}. ` : '• ';
-          // Prefix as its own segment, then inline content
-          const itemSegs: TextSegment[] = [];
-          for (const child of item.children) {
-            if (child.type === 'paragraph') {
-              walkInline(child.children, BODY, itemSegs);
-            } else if ('value' in child) {
-              itemSegs.push({text: (child as any).value, style: BODY});
-            }
-          }
-          // Prepend prefix to first segment's text
-          if (itemSegs.length > 0) {
-            itemSegs[0] = {text: prefix + itemSegs[0].text, style: itemSegs[0].style};
-          } else {
-            itemSegs.push({text: prefix, style: BODY});
-          }
-          segments.push(...joinedRuns(itemSegs, BODY));
-        }
+        walkList(node, 0, segments);
+        break;
+      }
+
+      case 'table': {
+        node.children.forEach((row, r) => {
+          const style: SegmentStyle = r === 0 ? {...BODY, fontWeight: 'bold'} : BODY;
+          const runs: TextSegment[] = [];
+          row.children.forEach((cell, c) => {
+            if (c > 0) runs.push({text: ' | ', style: BODY});
+            walkInline(cell.children, style, runs);
+          });
+          segments.push(...joinedRuns(runs, BODY));
+        });
         break;
       }
 
       case 'blockquote': {
         const bqSegments: TextSegment[] = [];
         walkTree(node.children, bqSegments);
+        const quoted = (style: SegmentStyle): SegmentStyle => ({...style, indent: 8, color: 'muted'});
+        // One style for each block inside, as outside: blank lines go between blocks of different ones.
+        const blocks = new Map<SegmentStyle, SegmentStyle>();
         for (const seg of bqSegments) {
-          segments.push({
-            text: seg.text,
-            style: {...seg.style, indent: 8, color: 'muted'},
-          });
+          const was = seg.block ?? seg.style;
+          const block = blocks.get(was) ?? quoted(was);
+          blocks.set(was, block);
+          segments.push({...seg, style: quoted(seg.style), block});
         }
         break;
       }
