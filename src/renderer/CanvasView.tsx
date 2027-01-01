@@ -280,6 +280,8 @@ const DOUBLE_TAP_MAX_DISTANCE = 10; // px movement before tap is rejected
 // by writing tx/ty/scale per frame on the UI thread. Same pattern that pinch
 // uses (direct shared-value writes from a worklet) — proven safe.
 const CAMERA_ANIM_DURATION_MS = 300;
+/** How many frames an animation waits for the last gesture's "stop" to be taken back, before it takes it for a new one. */
+const CAMERA_ANIM_WAIT_FRAMES = 10;
 // Per-tap hold and inter-tap gap are NOT tightened from RNGH defaults
 // (500ms / 500ms). On macOS the inter-tap gap is overridden via the
 // `doubleTapMaxDelayMs` prop, which the desktop app sources from
@@ -554,9 +556,21 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     const startTx = translateX.value;
     const startTy = translateY.value;
     const startScale = scale.value;
-    const startTime = Date.now();
+    let startTime = Date.now();
+    // The flag above is lowered on the UI thread, a moment after it's asked
+    // here. Until it's seen down, it's the last gesture's and not a new one's:
+    // taken for a new one, Fit straight after a drag did nothing.
+    let waited = 0;
+    let started = false;
 
     const tick = () => {
+      if (!started && animCancelled.value && waited < CAMERA_ANIM_WAIT_FRAMES) {
+        waited++;
+        startTime = Date.now();
+        animFrameRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      started = true;
       // Worklet-set cancel flag from pinch / pan onStart. Interrupts the
       // animation so the gesture takes over from the visible position.
       if (animCancelled.value) {
