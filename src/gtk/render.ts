@@ -29,6 +29,7 @@ import type {
   CanvasEdge,
   Rect,
 } from '../core/types.js';
+import type { Picture, PictureOf } from './pictures.js';
 import { drawCardText } from './text.js';
 
 export type Rgb = [number, number, number];
@@ -268,6 +269,26 @@ export function panBy(camera: Camera, dx: number, dy: number): Camera {
   return { scale: camera.scale, tx: camera.tx + dx, ty: camera.ty + dy };
 }
 
+/** All of the picture, in the middle of its card. */
+function drawPicture(
+  ctx: cairo.Context,
+  { surface, width, height }: Picture,
+  card: CanvasNode,
+): void {
+  const scale = Math.min(card.width / width, card.height / height);
+  ctx.save();
+  roundedRect(ctx, card.x, card.y, card.width, card.height, 8);
+  ctx.clip();
+  ctx.translate(
+    card.x + (card.width - width * scale) / 2,
+    card.y + (card.height - height * scale) / 2,
+  );
+  ctx.scale(scale, scale);
+  ctx.setSourceSurface(surface, 0, 0);
+  ctx.paint();
+  ctx.restore();
+}
+
 /**
  * Draws the canvas onto a Cairo context at the given size and camera.
  *
@@ -284,6 +305,8 @@ export function drawCanvas(
   scheme: 'light' | 'dark' = 'light',
   /** The card whose text an editor over it shows instead. */
   writing: string | null = null,
+  /** The picture a file card shows; one without says its file's name. */
+  pictureOf?: PictureOf,
 ): void {
   const dark = scheme === 'dark';
   ctx.setSourceRgba(
@@ -325,20 +348,35 @@ export function drawCanvas(
 
   for (const edge of model.edges) drawEdge(ctx, edge, model.byId);
 
+  // What's on screen, in the canvas's units.
+  const left = -camera.tx / camera.scale;
+  const top = -camera.ty / camera.scale;
+  const right = left + width / camera.scale;
+  const bottom = top + height / camera.scale;
+
   for (const node of rest) {
+    if (
+      node.x > right ||
+      node.y > bottom ||
+      node.x + node.width < left ||
+      node.y + node.height < top
+    )
+      continue;
+    const picture = pictureOf?.(node) ?? null;
     const [fr, fg, fb] = fillOf(node.color, dark);
     const [sr, sg, sb] = colorOf(node.color);
 
     roundedRect(ctx, node.x, node.y, node.width, node.height, 8);
     ctx.setSourceRgba(fr, fg, fb, dark ? 0.55 : 0.25);
     ctx.fill();
+    if (picture !== null) drawPicture(ctx, picture, node);
     roundedRect(ctx, node.x, node.y, node.width, node.height, 8);
     ctx.setSourceRgba(sr, sg, sb, 1);
     ctx.setLineWidth(2);
     ctx.stroke();
 
     const text = label(node);
-    if (text && node.id !== writing)
+    if (text && picture === null && node.id !== writing)
       drawCardText(ctx, text, node, node.type === 'text', scheme);
   }
 
@@ -378,7 +416,14 @@ export function drawSelection(
 }
 
 /** The minimap's box, as React Native's: 160×120 for a wide canvas, upright for a tall one. */
-const MINIMAP = { width: 160, height: 120, edge: 12, inner: 8, padding: 50, radius: 6 } as const;
+const MINIMAP = {
+  width: 160,
+  height: 120,
+  edge: 12,
+  inner: 8,
+  padding: 50,
+  radius: 6,
+} as const;
 
 /**
  * The minimap, drawn over the canvas's bottom-left corner, as React Native's
@@ -395,7 +440,10 @@ export function drawMinimap(
 ): void {
   if (model.nodes.length === 0) return;
   const dark = scheme === 'dark';
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
   for (const n of model.nodes) {
     minX = Math.min(minX, n.x);
     minY = Math.min(minY, n.y);
@@ -406,12 +454,22 @@ export function drawMinimap(
   minY -= MINIMAP.padding;
   const bw = Math.max(1, maxX + MINIMAP.padding - minX);
   const bh = Math.max(1, maxY + MINIMAP.padding - minY);
-  const box = bw / bh < 1 ? { width: MINIMAP.height, height: MINIMAP.width } : { width: MINIMAP.width, height: MINIMAP.height };
-  if (width < box.width + 2 * MINIMAP.edge || height < box.height + 2 * MINIMAP.edge) return;
+  const box =
+    bw / bh < 1
+      ? { width: MINIMAP.height, height: MINIMAP.width }
+      : { width: MINIMAP.width, height: MINIMAP.height };
+  if (
+    width < box.width + 2 * MINIMAP.edge ||
+    height < box.height + 2 * MINIMAP.edge
+  )
+    return;
   // Bottom left: the bottom right holds the view's own zoom buttons.
   const x0 = MINIMAP.edge;
   const y0 = height - box.height - MINIMAP.edge;
-  const k = Math.min((box.width - 2 * MINIMAP.inner) / bw, (box.height - 2 * MINIMAP.inner) / bh);
+  const k = Math.min(
+    (box.width - 2 * MINIMAP.inner) / bw,
+    (box.height - 2 * MINIMAP.inner) / bh,
+  );
   const ox = x0 + (box.width - bw * k) / 2;
   const oy = y0 + (box.height - bh * k) / 2;
   const toX = (wx: number) => ox + (wx - minX) * k;
@@ -419,25 +477,52 @@ export function drawMinimap(
 
   ctx.save();
   roundedRect(ctx, x0, y0, box.width, box.height, MINIMAP.radius);
-  ctx.setSourceRgba(...(dark ? ([0.11, 0.11, 0.12] as Rgb) : ([0.98, 0.98, 0.98] as Rgb)), 0.96);
+  ctx.setSourceRgba(
+    ...(dark ? ([0.11, 0.11, 0.12] as Rgb) : ([0.98, 0.98, 0.98] as Rgb)),
+    0.96,
+  );
   ctx.fillPreserve();
-  ctx.setSourceRgba(...(dark ? ([0x3f / 255, 0x3f / 255, 0x46 / 255] as Rgb) : ([0xd4 / 255, 0xd4 / 255, 0xd8 / 255] as Rgb)), 1);
+  ctx.setSourceRgba(
+    ...(dark
+      ? ([0x3f / 255, 0x3f / 255, 0x46 / 255] as Rgb)
+      : ([0xd4 / 255, 0xd4 / 255, 0xd8 / 255] as Rgb)),
+    1,
+  );
   ctx.setLineWidth(1);
   ctx.stroke();
   roundedRect(ctx, x0, y0, box.width, box.height, MINIMAP.radius);
   ctx.clip();
   // Groups behind the cards, as on the canvas.
-  for (const n of [...model.nodes.filter(m => m.type === 'group'), ...model.nodes.filter(m => m.type !== 'group')]) {
-    const [r, g, b] = n.type === 'group' ? fillOf(n.color, dark) : colorOf(n.color);
-    ctx.rectangle(toX(n.x), toY(n.y), Math.max(1, n.width * k), Math.max(1, n.height * k));
+  for (const n of [
+    ...model.nodes.filter(m => m.type === 'group'),
+    ...model.nodes.filter(m => m.type !== 'group'),
+  ]) {
+    const [r, g, b] =
+      n.type === 'group' ? fillOf(n.color, dark) : colorOf(n.color);
+    ctx.rectangle(
+      toX(n.x),
+      toY(n.y),
+      Math.max(1, n.width * k),
+      Math.max(1, n.height * k),
+    );
     ctx.setSourceRgba(r, g, b, n.type === 'group' ? 0.5 : 0.85);
     ctx.fill();
   }
   // What the view shows now, in world units, framed.
   const vx = -camera.tx / camera.scale;
   const vy = -camera.ty / camera.scale;
-  ctx.rectangle(toX(vx), toY(vy), (width / camera.scale) * k, (height / camera.scale) * k);
-  ctx.setSourceRgba(...(dark ? ([0xfb / 255, 0xbf / 255, 0x24 / 255] as Rgb) : ([0xf5 / 255, 0x9e / 255, 0x0b / 255] as Rgb)), 1);
+  ctx.rectangle(
+    toX(vx),
+    toY(vy),
+    (width / camera.scale) * k,
+    (height / camera.scale) * k,
+  );
+  ctx.setSourceRgba(
+    ...(dark
+      ? ([0xfb / 255, 0xbf / 255, 0x24 / 255] as Rgb)
+      : ([0xf5 / 255, 0x9e / 255, 0x0b / 255] as Rgb)),
+    1,
+  );
   ctx.setLineWidth(1.5);
   ctx.stroke();
   ctx.restore();

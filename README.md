@@ -260,9 +260,9 @@ import {CanvasView} from '@workspace.sh/react-native-jsoncanvas/gtk';
   would to the React Native `CanvasView`, or leave it out and the canvas
   follows libadwaita's `Adw.StyleManager`, live.
 - **Draws:** text, file, link and group nodes as coloured cards, text as
-  Markdown laid out by Pango, files and links by their name or URL; edges
-  with their end styles; the minimap. Not yet: images, Canvas Candy and
-  edge labels.
+  Markdown laid out by Pango, files and links by their name or URL; the
+  pictures `picturePath` says where to find; edges with their end styles;
+  the minimap. Not yet: pictures on the web, Canvas Candy and edge labels.
 - **Editing:** pass `editable`, with `documentId` and `onChange`, and give
   what it hands out back as `source`. A press selects a card and a drag
   from it moves it, its corners resize it, a double-click writes in it, or
@@ -271,6 +271,10 @@ import {CanvasView} from '@workspace.sh/react-native-jsoncanvas/gtk';
   written in the editor `renderTextEditor` returns. Only the changed cards'
   lines differ in the text handed out. A canvas that isn't `editable` is
   never changed and `onChange` is never called.
+- **Menus and opening:** `onMenu` says a menu was asked for (the right
+  button, a finger held down, Menu or Shift+F10), on which card and where;
+  the app shows its own. `onActivate` is a double-click or Enter on a file,
+  a link or a group. Both work in a canvas that's only viewed.
 
 Peers: `@gtkx/react` and `@gtkx/cairo` (optional, so non-GTK installs
 don't fetch them), plus the app's GTKX-generated `@gtkx/gi` and

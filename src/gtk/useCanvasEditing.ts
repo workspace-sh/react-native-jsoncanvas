@@ -12,19 +12,24 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  addCard,
   addTextCard,
+  changeCard,
   duplicate,
   endWritten,
   freePlace,
   keepWritten,
   moveBy,
   movesWith,
+  nameGroup,
+  NEW_CARD_SIZE,
   NEW_TEXT_CARD,
   resizedBy,
   setFrame,
   writingStep,
   type CanvasNode,
   type CanvasState,
+  type NewCard,
   type Rect,
   type ResizeHandle,
   type Written,
@@ -33,6 +38,7 @@ import {
   deskWritingCamera,
   edgeScroll,
   grabAt,
+  heldAt,
   isSide,
   revealCamera,
   selectableAt,
@@ -56,6 +62,16 @@ export interface CanvasEditingState {
 export interface CanvasEditor {
   /** A new text card where there's room in the middle of what's on screen, or at a point in the view, ready to type in. */
   addTextCard: (at?: { x: number; y: number }) => void;
+  /** A new card of any kind where there's room, or from a point in the view, selected; `size` when it's known (a picture's shape). */
+  add: (
+    card: NewCard,
+    size?: { width: number; height: number },
+    at?: { x: number; y: number },
+  ) => void;
+  /** Make a card another kind, in its place and with its lines. A group stays one. */
+  change: (nodeId: string, to: Exclude<NewCard, { type: 'group' }>) => void;
+  /** Name a group; an empty name takes its label away. */
+  name: (nodeId: string, name: string) => void;
   /** Write in a text card. */
   write: (nodeId?: string) => void;
   /** Done writing: the text is kept, and a new card left empty goes. */
@@ -124,6 +140,7 @@ interface Options {
   /** The keyboard goes back to the canvas. */
   focus: () => void;
   onEditingChange?: (state: CanvasEditingState) => void;
+  onActivate?: (card: CanvasNode) => void;
 }
 
 const onScreen = (card: Rect, c: Camera): Rect => ({
@@ -155,6 +172,7 @@ export function useCanvasEditing({
   redraw,
   focus,
   onEditingChange,
+  onActivate,
 }: Options) {
   const { document, current, draw, leaving, opened, handOut: give } = doc;
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -399,6 +417,36 @@ export function useCanvasEditing({
         finishWriting();
         addAt(at ?? null);
       },
+      add: (card, size = NEW_CARD_SIZE[card.type], at) => {
+        finishWriting();
+        const now = camera.current;
+        const view = viewport();
+        if (now === null || view === null) return;
+        let made: string | null = null;
+        change(state => {
+          const middle = toWorld(view.width / 2, view.height / 2, now);
+          made = addCard(
+            state,
+            at
+              ? { ...toWorld(at.x, at.y, now), ...size }
+              : freePlace(state, middle, size),
+            card,
+          );
+        });
+        const added = made === null ? undefined : current()?.getNode(made);
+        if (!added) return;
+        setSelectedId(added.id);
+        const to = revealed(added, now);
+        if (to) moveCamera(to);
+        focus();
+      },
+      change: (nodeId, to) => {
+        finishWriting();
+        change(state => changeCard(state, nodeId, to));
+      },
+      name: (nodeId, name) => {
+        change(state => nameGroup(state, nodeId, name));
+      },
       write: nodeId => {
         const id = the(nodeId);
         if (id !== null) beginWriting(id, false);
@@ -451,6 +499,8 @@ export function useCanvasEditing({
     editable,
     revealed,
     moveCamera,
+    viewport,
+    focus,
   ]);
 
   const history = current()?.history;
@@ -584,20 +634,63 @@ export function useCanvasEditing({
     [editable, grabbing],
   );
 
-  /** Writes in the card there, or makes one. */
-  const onDoubleClick = useCallback(
-    (x: number, y: number): void => {
+  /** The card a press at a point is on, whether or not it can be changed. */
+  const cardUnder = useCallback(
+    (x: number, y: number): CanvasNode | null => {
       const state = current();
       const now = camera.current;
-      if (!state || !editable || now === null) return;
-      held.current = null;
+      if (!state || now === null) return null;
       const at = toWorld(x, y, now);
-      const hit = selectableAt(state, at.x, at.y, now.scale);
-      if (hit === null) addAt({ x, y });
-      else if (hit.type === 'text') beginWriting(hit.id, false);
+      return heldAt(state, at.x, at.y, now.scale, editable);
     },
-    [current, camera, editable, addAt, beginWriting],
+    [current, camera, editable],
   );
+
+  /** Opens a card: a text card to be written in, any other as the app does. */
+  const open = useCallback(
+    (card: CanvasNode): void => {
+      if (card.type !== 'text') onActivate?.(card);
+      else if (editable) beginWriting(card.id, false);
+    },
+    [onActivate, editable, beginWriting],
+  );
+
+  /** Opens the card there, or makes one. */
+  const onDoubleClick = useCallback(
+    (x: number, y: number): void => {
+      held.current = null;
+      const hit = cardUnder(x, y);
+      if (hit !== null) open(hit);
+      else if (editable) addAt({ x, y });
+    },
+    [cardUnder, open, editable, addAt],
+  );
+
+  /** What a menu asked for at a point is for: the card there, selected, or null for the canvas. */
+  const onMenu = useCallback(
+    (x: number, y: number): CanvasNode | null => {
+      held.current = null;
+      finishWriting();
+      const hit = cardUnder(x, y);
+      if (editable) setSelectedId(hit?.id ?? null);
+      redraw();
+      return hit;
+    },
+    [finishWriting, cardUnder, editable, redraw],
+  );
+
+  /** The selected card, and where it is in the view, for a menu asked for with the keyboard. */
+  const selectedOnScreen = useCallback((): {
+    card: CanvasNode;
+    at: Rect;
+  } | null => {
+    const now = camera.current;
+    const card =
+      selectedRef.current === null
+        ? undefined
+        : current()?.getNode(selectedRef.current);
+    return card && now !== null ? { card, at: onScreen(card, now) } : null;
+  }, [camera, current]);
 
   // ---------- What's drawn ahead of the document ----------
 
@@ -626,7 +719,7 @@ export function useCanvasEditing({
   }, []);
 
   return {
-    selectedId: editable ? (selected?.id ?? null) : null,
+    selectedId: editable ? selected?.id ?? null : null,
     /** The card being written in now: it can become another one, kept beside what came in. */
     writtenId: () => session.current?.nodeId ?? null,
     writing,
@@ -641,6 +734,9 @@ export function useCanvasEditing({
     onFrame,
     onTap,
     onDoubleClick,
+    onMenu,
+    open,
+    selectedOnScreen,
   };
 }
 
@@ -650,4 +746,3 @@ const frameOf = ({ x, y, width, height }: Rect): Rect => ({
   width,
   height,
 });
-

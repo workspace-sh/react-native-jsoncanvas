@@ -10,6 +10,7 @@ import {
   GtkEventControllerScroll,
   GtkGestureClick,
   GtkGestureDrag,
+  GtkGestureLongPress,
   GtkGestureZoom,
   GtkOverlay,
 } from '@gtkx/jsx/gtk';
@@ -23,6 +24,7 @@ import {
   useState,
   type Ref,
 } from 'react';
+import type { CanvasNode } from '../core/index.js';
 import { cursorFor } from '../core/hits.js';
 import { useCanvasDocument } from '../core/useCanvasDocument.js';
 import {
@@ -37,6 +39,7 @@ import {
   zoomAt,
   type Camera,
 } from './render.js';
+import { usePictures } from './pictures.js';
 import { BODY_SIZE, PADDING } from './text.js';
 import {
   useCanvasEditing,
@@ -59,6 +62,15 @@ const ARROWS: ReadonlyMap<number, readonly [number, number]> = new Map([
 const isFinger = (gesture: Gtk.Gesture): boolean =>
   gesture.getCurrentEvent() !== null &&
   gesture.getCurrentEventDevice()?.getSource() === Gdk.InputSource.TOUCHSCREEN;
+
+/** Where a menu was asked for: on a card, or on the canvas when `card` is null. */
+export interface CanvasMenuRequest {
+  card: CanvasNode | null;
+  /** The view, and the point in it, for the menu to be shown at. */
+  widget: Gtk.Widget;
+  x: number;
+  y: number;
+}
 
 /** The same two schemes as the React Native renderer's `ColorScheme`. */
 export type ColorScheme = 'light' | 'dark';
@@ -163,6 +175,9 @@ export function CanvasView({
   onChange,
   onEditingChange,
   renderTextEditor,
+  onMenu,
+  onActivate,
+  picturePath,
   ref,
 }: {
   source: string;
@@ -180,6 +195,12 @@ export function CanvasView({
   onEditingChange?: (state: CanvasEditingState) => void;
   /** The app's own editor for a card's text, put where the card is. Without one, text can't be written. */
   renderTextEditor?: RenderTextEditor;
+  /** A menu was asked for: with the right button, a finger held down, or the keyboard. The card there is selected. */
+  onMenu?: (request: CanvasMenuRequest) => void;
+  /** A card other than text was double-clicked, or Enter pressed on it: a file or a link to open, a group to name. */
+  onActivate?: (card: CanvasNode) => void;
+  /** Where the picture of a file card is on this device; null for one that isn't to be shown. Left out, none is. */
+  picturePath?: (file: string) => string | null;
   ref?: Ref<CanvasEditor>;
   label?: string;
   /** Where this document was last left. Applied once, at the first draw. */
@@ -296,6 +317,7 @@ export function CanvasView({
   /** How far in the canvas is while a card is written in: its text is that size. */
   const [writingScale, setWritingScale] = useState(1);
 
+  const pictureOf = usePictures(picturePath, redraw);
   const drawFunc = useCallback(
     (
       _area: Gtk.DrawingArea,
@@ -321,7 +343,7 @@ export function CanvasView({
           ? model
           : { ...model, nodes, byId: new Map(nodes.map(n => [n.id, n])) };
       const written = writtenId();
-      drawCanvas(cr, shown, width, height, now, scheme, written);
+      drawCanvas(cr, shown, width, height, now, scheme, written, pictureOf);
       const card = shown.byId.get(written ?? selectedId ?? '');
       if (card) {
         const { red, green, blue } =
@@ -330,7 +352,7 @@ export function CanvasView({
       }
       if (minimap) drawMinimap(cr, shown, width, height, now, scheme);
     },
-    [model, scheme, minimap],
+    [model, scheme, minimap, pictureOf],
   );
 
   const apply = useCallback(
@@ -383,6 +405,7 @@ export function CanvasView({
     redraw,
     focus,
     ...(onEditingChange ? { onEditingChange } : {}),
+    ...(onActivate ? { onActivate } : {}),
   });
   const editing = useRef<typeof edits>(null);
   editing.current = edits;
@@ -402,9 +425,27 @@ export function CanvasView({
 
   const onKeyPressed = (keyval: number, state: number): boolean => {
     const { editor, selectedId } = edits;
-    if (!editable || selectedId === null) return false;
     // eslint-disable-next-line no-bitwise -- a GDK modifier mask is a bit field
     const has = (mask: number) => (state & mask) !== 0;
+    if (
+      keyval === Gdk.KEY_Menu ||
+      (keyval === Gdk.KEY_F10 && has(Gdk.ModifierType.SHIFT_MASK))
+    ) {
+      const size = viewport();
+      const area = areaRef.current;
+      if (!onMenu || size === null || area === null) return false;
+      const on = edits.selectedOnScreen();
+      // In the card's top corner, as far as it's in view; the middle of the canvas with none.
+      const x = on
+        ? Math.min(size.width, Math.max(0, on.at.x + 12))
+        : size.width / 2;
+      const y = on
+        ? Math.min(size.height, Math.max(0, on.at.y + 12))
+        : size.height / 2;
+      onMenu({ card: on?.card ?? null, widget: area, x, y });
+      return true;
+    }
+    if (!editable || selectedId === null) return false;
     if (has(Gdk.ModifierType.ALT_MASK)) return false;
     if (has(Gdk.ModifierType.CONTROL_MASK)) {
       if (keyval !== Gdk.KEY_d) return false;
@@ -424,15 +465,25 @@ export function CanvasView({
         editor.remove();
         return true;
       case Gdk.KEY_Return:
-      case Gdk.KEY_KP_Enter:
-        editor.write();
+      case Gdk.KEY_KP_Enter: {
+        const on = edits.selectedOnScreen();
+        if (on) edits.open(on.card);
         return true;
+      }
       case Gdk.KEY_Escape:
         editor.select(null);
         return true;
       default:
         return false;
     }
+  };
+
+  const askMenu = (x: number, y: number): void => {
+    const area = areaRef.current;
+    if (!onMenu || area === null) return;
+    gestureOrigin.current = null;
+    area.grabFocus();
+    onMenu({ card: edits.onMenu(x, y), widget: area, x, y });
   };
 
   /** The editor is where its card is drawn. */
@@ -667,6 +718,14 @@ export function CanvasView({
                 if (presses === 2) edits.onDoubleClick(x, y);
                 else if (presses === 1 && isFinger(self)) edits.onTap(x, y);
               }}
+            />
+            <GtkGestureClick
+              button={Gdk.BUTTON_SECONDARY}
+              onPressed={(_presses, x, y) => askMenu(x, y)}
+            />
+            <GtkGestureLongPress
+              touchOnly
+              onPressed={(x, y) => askMenu(x, y)}
             />
             <GtkEventControllerScroll
               flags={Gtk.EventControllerScrollFlags.BOTH_AXES}
