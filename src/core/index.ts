@@ -42,6 +42,7 @@ export {
   NEW_CARD_SIZE,
   NEW_TEXT_CARD,
   resizedBy,
+  sameDocument,
   setFrame,
   writeText,
   type NewCard,

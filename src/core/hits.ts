@@ -1,4 +1,4 @@
-import {cardAt, type CanvasNode, type CanvasState, type EdgeSide, type Rect, type ResizeHandle} from '../../core';
+import {cardAt, type CanvasNode, type CanvasState, type EdgeSide, type Rect, type ResizeHandle} from './index';
 
 /** How near a group's edge a tap is on the group, in points on screen: further in is the canvas in it. */
 const GROUP_EDGE = 14;

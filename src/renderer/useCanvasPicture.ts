@@ -13,7 +13,7 @@ import {CHIP, EDGE_LABEL, FILE_IMAGE, GROUP_LABEL, LABEL, LINK, NODE, ZONE} from
 import {linkText} from './nodes/linkText';
 import {FONT_SIZE, H4, SYSTEM_FONT, type FontConfig} from './typography';
 import {cardLabel, hasInlineLabel, type ImageNames} from './utils/fileNodeLabel';
-import {parseToSegments, toPlainText} from './markdown';
+import {parseToSegments, toPlainText} from '../core/markdown';
 import {buildParagraph, getParagraphColours} from './paragraphBuilder';
 import {pictureUri, type RemoteImages} from './utils/remoteImages';
 import {coveredBy} from './utils/covering';
