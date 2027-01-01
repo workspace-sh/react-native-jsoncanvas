@@ -135,7 +135,7 @@ works as before, and a card is changed by tapping it first.
 | Tap a card | Selects it | The same card: writes in it. Another: selects that one |
 | Tap empty canvas | — | Deselects |
 | Long-press empty canvas | A new text card there | The same |
-| Long-press a line | Selects it | The same |
+| Tap or long-press a line | Selects it | The same |
 
 ```tsx
 const canvas = useRef<CanvasEditor>(null);
