@@ -131,10 +131,11 @@ works as before, and a card is changed by tapping it first.
 
 | | Nothing selected | A card selected |
 |---|---|---|
-| Drag | Moves around the canvas | On the card, moves it; on a corner, resizes it; elsewhere, moves around |
+| Drag | Moves around the canvas | On the card, moves it; on a corner, resizes it; from a dot beside it, draws a line; elsewhere, moves around |
 | Tap a card | Selects it | The same card: writes in it. Another: selects that one |
 | Tap empty canvas | — | Deselects |
 | Long-press empty canvas | A new text card there | The same |
+| Long-press a line | Selects it | The same |
 
 ```tsx
 const canvas = useRef<CanvasEditor>(null);
@@ -149,9 +150,15 @@ const canvas = useRef<CanvasEditor>(null);
 />
 ```
 
+A line let go on a card joins the two. Let go on empty canvas, it makes a new
+text card there, joined and ready to type in; so does tapping the dot. Let go
+over its own card, it makes nothing. A card being moved lines up with the ones
+near it, with a guide drawn while it does.
+
 `editor` is what a host's own buttons call: `add`, `write`, `duplicate`,
-`remove`, `change` (a card into another kind), `name` (a group), `undo` and
-`redo`. `renderTextEditor` puts the host's own editor in a card.
+`remove`, `change` (a card into another kind), `name` (a group), `color`,
+`bringToFront`, `sendToBack`, `changeLine` (its arrows, its label), `undo` and
+`redo`. A card or a line is selected, never both: `onEditingChange` says which. `renderTextEditor` puts the host's own editor in a card.
 
 Fields the format doesn't name are kept, and a new card left empty goes away.
 The changes are pure functions in `src/core/editing.ts`, with no React, for
