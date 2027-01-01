@@ -33,7 +33,7 @@ import type {
 } from '../core/types.js';
 import type { Guide } from '../core/arranging.js';
 import { sideTowards } from '../core/lines.js';
-import { DOT_AWAY } from '../renderer/editing/hits.js';
+import { DOT_AWAY } from '../core/hits.js';
 import type { Lining } from './useCanvasEditing.js';
 import type { Picture, PictureOf } from './pictures.js';
 import { drawCardText, labelLayout } from './text.js';
