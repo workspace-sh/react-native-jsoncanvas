@@ -178,7 +178,7 @@ One view can go from canvas to canvas: give each its own `documentId`, and an
 `editor` is what a host's own buttons call: `add`, `write`, `duplicate`,
 `remove`, `change` (a card into another kind), `name` (a group), `color`,
 `bringToFront`, `sendToBack`, `changeLine` (its arrows, its label), `undo` and
-`redo`. A card or a line is selected, never both: `onEditingChange` says which. `renderTextEditor` puts the host's own editor in a card.
+`redo`. A card or a line is selected, never both: `onEditingChange` says which. `renderTextEditor` puts the host's own editor in a card; one that can read out what it shows puts that in `reader`, and is checked against as the writing ends.
 
 Fields the format doesn't name are kept, and a new card left empty goes away.
 The changes are pure functions in `src/core/editing.ts`, with no React, for

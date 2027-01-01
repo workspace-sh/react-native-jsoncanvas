@@ -1,0 +1,75 @@
+import {addTextCard, freePlace, NEW_TEXT_CARD, writeText} from './editing';
+import type {CanvasState} from './canvas-state';
+import type {TextNode} from './types';
+
+/** A card being written in, apart from how that's shown. */
+export interface Written {
+  nodeId: string;
+  /** The card as it was last written to the canvas. */
+  card: TextNode;
+  /** Its text as the editor last told it. */
+  text: string;
+  /** The card's text in the document when this was last written there: anything else there since is another device's. */
+  base: string;
+  /** Made to be written in: with nothing in it, it doesn't stay. */
+  isNew: boolean;
+}
+
+/** How high a card of this width has to be to show all of a text. */
+export type HeightOf = (text: string, width: number) => number;
+
+/** One writing is one step to undo, and a card made for it is part of that. */
+export const writingStep = (nodeId: string): string => `write ${nodeId}`;
+
+const isEmpty = (written: Written): boolean => written.isNew && written.text.trim() === '';
+
+/** The text as it's written so far, into the canvas. */
+export function keepWritten(state: CanvasState, written: Written, heightOf: HeightOf): void {
+  const {text, base, card} = written;
+  if (text === base) return;
+  const there = state.getNode(written.nodeId);
+  const needed = heightOf(text, card.width);
+  if (there?.type === 'text' && there.text === base) {
+    writeText(state, written.nodeId, text, needed, writingStep(written.nodeId));
+  } else if (!there) {
+    // Deleted on another device while it was written in: what's written stays.
+    state.transact(() => state.addNode({...card, text, height: Math.max(card.height, needed)}), writingStep(written.nodeId));
+  } else {
+    // Changed on another device while it was written in: both are kept, this one beside it.
+    const size = {width: card.width, height: Math.max(NEW_TEXT_CARD.height, needed)};
+    const place = freePlace(state, {x: card.x + size.width / 2, y: there.y + there.height + 20 + size.height / 2}, size);
+    written.nodeId = addTextCard(state, place, text, writingStep);
+  }
+  written.base = text;
+  const now = state.getNode(written.nodeId);
+  if (now?.type === 'text') written.card = now;
+}
+
+/** The writing is over: its text is in the canvas, and a new card with nothing in it is gone. Whether the card stays. */
+export function endWritten(state: CanvasState, written: Written, heightOf: HeightOf): boolean {
+  if (isEmpty(written)) {
+    if (!state.forget(writingStep(written.nodeId))) state.removeNode(written.nodeId);
+    // What comes back after this is new, whatever was there before.
+    written.base = written.text;
+    return false;
+  }
+  keepWritten(state, written, heightOf);
+  return true;
+}
+
+/**
+ * What the editor shows, once the writing is over (`endWritten`). It's what was told all along, and nothing is done;
+ * where it isn't, the editor is right: that's what the person sees. A card that had gone as empty comes back with it.
+ * Whether the canvas changed.
+ */
+export function takeShown(state: CanvasState, written: Written, shown: string | null, heightOf: HeightOf): boolean {
+  if (shown === null || shown === written.text) return false;
+  const gone = isEmpty(written);
+  written.text = shown;
+  // Still nothing to keep.
+  if (gone && isEmpty(written)) return false;
+  // A card emptied: it's the same as one that ended empty.
+  if (isEmpty(written)) endWritten(state, written, heightOf);
+  else keepWritten(state, written, heightOf);
+  return true;
+}
