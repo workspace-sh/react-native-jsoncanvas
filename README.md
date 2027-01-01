@@ -274,6 +274,8 @@ import {CanvasView} from '@workspace.sh/react-native-jsoncanvas/gtk';
   nothing for a new one there; a click on a dot puts a joined card beside it.
   A press on a line selects it, Delete takes it away, and the editor's
   `changeLine` sets its label and arrows.
+- **Arranging:** a moved card lines up with the cards in sight, with guides
+  drawn; the editor's `color`, `bringToFront` and `sendToBack` do the rest.
 - **Menus and opening:** `onMenu` says a menu was asked for (the right
   button, a finger held down, Menu or Shift+F10), on which card or line and where;
   the app shows its own. `onActivate` is a double-click or Enter on a file,

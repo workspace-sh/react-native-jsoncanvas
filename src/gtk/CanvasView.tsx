@@ -30,6 +30,7 @@ import { useCanvasDocument } from '../renderer/editing/useCanvasDocument.js';
 import {
   canvasModel,
   drawCanvas,
+  drawGuides,
   drawLining,
   drawMinimap,
   drawSelection,
@@ -338,7 +339,8 @@ export function CanvasView({
         lastSize.current = { width, height };
       }
       const now = camera.current;
-      const { drawn, selectedId, lineId, lining, writtenId } = editing.current!;
+      const { drawn, selectedId, lineId, lining, guides, writtenId } =
+        editing.current!;
       const nodes = drawn(model.nodes);
       const shown =
         nodes === model.nodes
@@ -362,6 +364,7 @@ export function CanvasView({
       );
       const line = lining();
       if (line !== null) drawLining(cr, line, now, accent);
+      drawGuides(cr, guides(), now, accent);
       const card = shown.byId.get(written ?? selectedId ?? '');
       if (card)
         drawSelection(cr, card, now, accent, written === null && line === null);
