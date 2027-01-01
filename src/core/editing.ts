@@ -199,6 +199,21 @@ export function cardAt(state: CanvasState, x: number, y: number): CanvasNode | n
   return (hits as GroupNode[]).reduce((a, b) => (a.width * a.height <= b.width * b.height ? a : b));
 }
 
+const sameItem = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Whether two versions of a canvas hold the same: every card and line, in the
+ * same order, and every other field, those we don't know too. Their text can
+ * differ all the same: a file laid out as `serializeCanvas` wouldn't isn't
+ * changed by being read.
+ */
+export function sameDocument(a: CanvasDocument, b: CanvasDocument): boolean {
+  const items = (x: readonly unknown[] = [], y: readonly unknown[] = []) =>
+    x === y || (x.length === y.length && x.every((item, i) => sameItem(item, y[i])));
+  const others = ({nodes: _nodes, edges: _edges, ...rest}: CanvasDocument) => rest;
+  return a === b || (items(a.nodes, b.nodes) && items(a.edges, b.edges) && sameItem(others(a), others(b)));
+}
+
 /**
  * `next` with every card and line that is as it was in `before` being the very
  * same object: a canvas read again after another device changed one card is
@@ -209,7 +224,7 @@ export function keepUnchanged(next: CanvasDocument, before: CanvasDocument): Can
     const old = new Map((was ?? []).map(item => [item.id, item] as const));
     return items?.map(item => {
       const same = old.get(item.id);
-      return same && JSON.stringify(same) === JSON.stringify(item) ? same : item;
+      return same && sameItem(same, item) ? same : item;
     });
   };
   return {...next, nodes: keep(next.nodes, before.nodes), edges: keep(next.edges, before.edges)};
