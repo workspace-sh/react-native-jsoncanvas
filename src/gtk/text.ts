@@ -16,6 +16,9 @@ export const PADDING = 12;
 /** The size of a card's body text, in the canvas's units. */
 export const BODY_SIZE = 13;
 
+/** The size of a line's label. */
+const LABEL_SIZE = 12;
+
 export interface TextColors {
   text: string;
   muted: string;
@@ -126,6 +129,28 @@ export function drawCardText(
   ctx.moveTo(card.x + PADDING, card.y + PADDING);
   PangoCairo.showLayout(ctx, layout);
   ctx.restore();
+}
+
+/** A line's label on one line, and its size. */
+export function labelLayout(text: string): {
+  layout: Pango.Layout;
+  width: number;
+  height: number;
+} {
+  const key = `label|${text}`;
+  let layout = laidOut.get(key);
+  if (layout === undefined) {
+    layout = Pango.Layout.new(textContext());
+    layout.setSingleParagraphMode(true);
+    layout.setMarkup(
+      `<span size="${units(LABEL_SIZE)}">${escaped(text)}</span>`,
+      -1,
+    );
+    if (laidOut.size >= KEPT) laidOut.delete(laidOut.keys().next().value!);
+    laidOut.set(key, layout);
+  }
+  const [width, height] = layout.getSize();
+  return { layout, width: width / Pango.SCALE, height: height / Pango.SCALE };
 }
 
 /** How high a card of this width has to be to show all of `text`, as it's drawn. */

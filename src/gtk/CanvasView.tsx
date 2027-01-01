@@ -24,12 +24,13 @@ import {
   useState,
   type Ref,
 } from 'react';
-import type { CanvasNode } from '../core/index.js';
+import type { CanvasEdge, CanvasNode } from '../core/index.js';
 import { cursorFor } from '../core/hits.js';
 import { useCanvasDocument } from '../core/useCanvasDocument.js';
 import {
   canvasModel,
   drawCanvas,
+  drawLining,
   drawMinimap,
   drawSelection,
   fitCamera,
@@ -63,9 +64,10 @@ const isFinger = (gesture: Gtk.Gesture): boolean =>
   gesture.getCurrentEvent() !== null &&
   gesture.getCurrentEventDevice()?.getSource() === Gdk.InputSource.TOUCHSCREEN;
 
-/** Where a menu was asked for: on a card, or on the canvas when `card` is null. */
+/** Where a menu was asked for: on a card, on a line, or on the canvas when both are null. */
 export interface CanvasMenuRequest {
   card: CanvasNode | null;
+  line: CanvasEdge | null;
   /** The view, and the point in it, for the menu to be shown at. */
   widget: Gtk.Widget;
   x: number;
@@ -336,20 +338,33 @@ export function CanvasView({
         lastSize.current = { width, height };
       }
       const now = camera.current;
-      const { drawn, selectedId, writtenId } = editing.current!;
+      const { drawn, selectedId, lineId, lining, writtenId } = editing.current!;
       const nodes = drawn(model.nodes);
       const shown =
         nodes === model.nodes
           ? model
           : { ...model, nodes, byId: new Map(nodes.map(n => [n.id, n])) };
       const written = writtenId();
-      drawCanvas(cr, shown, width, height, now, scheme, written, pictureOf);
+      const { red, green, blue } =
+        Adw.StyleManager.getDefault().getAccentColorRgba();
+      const accent = [red, green, blue] as const;
+      drawCanvas(
+        cr,
+        shown,
+        width,
+        height,
+        now,
+        scheme,
+        written,
+        pictureOf,
+        lineId,
+        accent,
+      );
+      const line = lining();
+      if (line !== null) drawLining(cr, line, now, accent);
       const card = shown.byId.get(written ?? selectedId ?? '');
-      if (card) {
-        const { red, green, blue } =
-          Adw.StyleManager.getDefault().getAccentColorRgba();
-        drawSelection(cr, card, now, [red, green, blue], written === null);
-      }
+      if (card)
+        drawSelection(cr, card, now, accent, written === null && line === null);
       if (minimap) drawMinimap(cr, shown, width, height, now, scheme);
     },
     [model, scheme, minimap, pictureOf],
@@ -410,7 +425,7 @@ export function CanvasView({
   const editing = useRef<typeof edits>(null);
   editing.current = edits;
   useImperativeHandle(ref, () => edits.editor, [edits.editor]);
-  useEffect(redraw, [edits.selectedId, edits.writing, redraw]);
+  useEffect(redraw, [edits.selectedId, edits.lineId, edits.writing, redraw]);
 
   /** Looked at on each frame while a card is dragged, and only then. */
   const watchEdges = useCallback((): void => {
@@ -424,7 +439,7 @@ export function CanvasView({
   }, []);
 
   const onKeyPressed = (keyval: number, state: number): boolean => {
-    const { editor, selectedId } = edits;
+    const { editor, selectedId, lineId } = edits;
     // eslint-disable-next-line no-bitwise -- a GDK modifier mask is a bit field
     const has = (mask: number) => (state & mask) !== 0;
     if (
@@ -442,10 +457,17 @@ export function CanvasView({
       const y = on
         ? Math.min(size.height, Math.max(0, on.at.y + 12))
         : size.height / 2;
-      onMenu({ card: on?.card ?? null, widget: area, x, y });
+      const line = lineId === null ? undefined : doc.state?.getEdge(lineId);
+      onMenu({
+        card: on?.card ?? null,
+        line: line ?? null,
+        widget: area,
+        x,
+        y,
+      });
       return true;
     }
-    if (!editable || selectedId === null) return false;
+    if (!editable || (selectedId === null && lineId === null)) return false;
     if (has(Gdk.ModifierType.ALT_MASK)) return false;
     if (has(Gdk.ModifierType.CONTROL_MASK)) {
       if (keyval !== Gdk.KEY_d) return false;
@@ -483,7 +505,7 @@ export function CanvasView({
     if (!onMenu || area === null) return;
     gestureOrigin.current = null;
     area.grabFocus();
-    onMenu({ card: edits.onMenu(x, y), widget: area, x, y });
+    onMenu({ ...edits.onMenu(x, y), widget: area, x, y });
   };
 
   /** The editor is where its card is drawn. */
