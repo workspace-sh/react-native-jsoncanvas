@@ -21,3 +21,10 @@ export {
   type Camera,
   type CanvasModel,
 } from './render.js';
+export { textCardHeight } from './text.js';
+export type {
+  CanvasEditingState,
+  CanvasEditor,
+  CanvasTextEditorProps,
+} from './useCanvasEditing.js';
+export { parseCanvas, serializeCanvas } from '../core/index.js';
