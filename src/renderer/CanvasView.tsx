@@ -25,6 +25,7 @@ import {CanvasProvider} from './CanvasContext';
 import {useViewportCulling} from './useViewportCulling';
 import type {ImageNames} from './utils/fileNodeLabel';
 import {waitingFor, type RemoteImages} from './utils/remoteImages';
+import {heldAt} from './editing/hits';
 import {useCanvasDocument} from './editing/useCanvasDocument';
 import {useCanvasEditing} from './editing/useCanvasEditing';
 import {TextEditorLayer} from './editing/TextEditorLayer';
@@ -480,15 +481,19 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
 
   // Debounced persistence of view state
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveViewState = useCallback(() => {
+  /** Where the camera goes back to once the text being written is done: the reader's place, not the writing's. */
+  const writingBack = useRef<{tx: number; ty: number; s: number} | null>(null);
+  /**
+   * Keeps where the camera is, or `at`, where it was just put from here. Read
+   * back while the UI thread is busy (a keyboard coming or going), a shared
+   * value is still what it was before.
+   */
+  const saveViewState = useCallback((at?: {tx: number; ty: number; s: number}) => {
     if (!onViewStateChange) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      onViewStateChange({
-        translateX: translateX.value,
-        translateY: translateY.value,
-        scale: scale.value,
-      });
+      const {tx, ty, s} = writingBack.current ?? at ?? {tx: translateX.value, ty: translateY.value, s: scale.value};
+      onViewStateChange({translateX: tx, translateY: ty, scale: s});
     }, 300);
   }, [onViewStateChange, translateX, translateY, scale]);
 
@@ -564,7 +569,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         // pre-animation viewport until the next gesture nudge crosses
         // the dead-zone threshold.
         updateBounds(toTx, toTy, toScale);
-        saveViewState();
+        saveViewState({tx: toTx, ty: toTy, s: toScale});
         onArrive?.();
       }
     };
@@ -607,7 +612,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
       prevTranslateX.value = tx;
       prevTranslateY.value = ty;
       updateBounds(tx, ty, s);
-      saveViewState();
+      saveViewState({tx, ty, s});
       return;
     }
     animateCamera(tx, ty, s);
@@ -659,6 +664,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   });
   const editorRef = useRef(editing.editor);
   editorRef.current = editing.editor;
+  writingBack.current = editing.writing?.back ?? null;
 
   // Toggle state: which node we last zoomed into. Re-tapping the same node
   // returns to fit-all; tapping a different node zooms there.
@@ -800,6 +806,10 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         name: (id, name) => editorRef.current.name(id, name),
         write: id => editorRef.current.write(id),
         finishWriting: () => editorRef.current.finishWriting(),
+        changeLine: (to, id) => editorRef.current.changeLine(to, id),
+        color: (color, id) => editorRef.current.color(color, id),
+        bringToFront: id => editorRef.current.bringToFront(id),
+        sendToBack: id => editorRef.current.sendToBack(id),
         duplicate: id => editorRef.current.duplicate(id),
         remove: id => editorRef.current.remove(id),
         select: id => editorRef.current.select(id),
@@ -991,13 +1001,12 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   const nameRevealed = useSharedValue(false);
   const onNodeLongPressRef = useRef(onNodeLongPress);
   onNodeLongPressRef.current = onNodeLongPress;
-  /** The node under a point in the view (smallest-area-wins, as double-tap and hover: a file node in a group means the file node). */
+  /** The card a hold or a right-click at a point in the view is on. */
   const nodeAt = useCallback((x: number, y: number): CanvasNode | null => {
     const wx = (x - translateX.value) / scale.value;
     const wy = (y - translateY.value) / scale.value;
-    const hits = canvasState?.hitTest(wx, wy) ?? [];
-    return hits.length > 0 ? hits.reduce((a, b) => (a.width * a.height < b.width * b.height ? a : b)) : null;
-  }, [canvasState, translateX, translateY, scale]);
+    return canvasState ? heldAt(canvasState, wx, wy, scale.value, editable) : null;
+  }, [canvasState, translateX, translateY, scale, editable]);
   /** A press on `node` at a point in the view, as a host is told it. */
   const pressOn = useCallback((node: CanvasNode, x: number, y: number): NodeLongPress | null => {
     if (!canvasState) return null;
@@ -1343,10 +1352,17 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   );
 
   const selection = useMemo(
-    () => (selected ? {ids: selected.ids, lifting: selected.lifting, tint: selectionColor, outlined: !selected.writing} : null),
+    () => (selected ? {ids: selected.ids, lifting: selected.lifting, drawing: selected.drawing, tint: selectionColor, outlined: !selected.writing} : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selected?.ids, selected?.lifting, selected?.writing, selectionColor],
+    [selected?.ids, selected?.lifting, selected?.drawing, selected?.writing, selectionColor],
   );
+  const {line} = editing;
+  /** The selected line, with the cards it's between. */
+  const selectedLine = useMemo(() => {
+    const from = line ? nodeMap.get(line.fromNode) : undefined;
+    const to = line ? nodeMap.get(line.toNode) : undefined;
+    return line && from && to ? {edge: line, from, to, tint: selectionColor} : null;
+  }, [line, nodeMap, selectionColor]);
 
   if (!canvasState) {
     return (
@@ -1379,10 +1395,11 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             remoteImages={remoteImages}
             revision={revision}
             selection={selection}
+            selectedLine={selectedLine}
             onDrawn={editing.onDrawn}
           />
-          {/* Not over a selected card: it would cover a corner to drag, and the tap that reaches it. */}
-          {minimap !== 'hidden' && allNodes.length > 0 && !editing.writing && !selected && (
+          {/* Not over what's selected: it would cover a corner to drag, and the tap that reaches it. */}
+          {minimap !== 'hidden' && allNodes.length > 0 && !editing.writing && !selected && !line && (
             <CanvasMinimap
               position={minimap}
               nodes={allNodes}

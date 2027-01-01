@@ -1,5 +1,5 @@
 import {createCanvasState} from '../../core';
-import {edgeScroll, grabAt, revealCamera, selectableAt, writingCamera} from '../editing/hits';
+import {edgeScroll, grabAt, heldAt, revealCamera, selectableAt, writingCamera} from '../editing/hits';
 
 const text = (id: string, x: number, y: number) => ({id, type: 'text' as const, x, y, width: 100, height: 60, text: id});
 
@@ -31,6 +31,31 @@ describe('selectableAt', () => {
   });
 });
 
+describe('heldAt', () => {
+  const state = createCanvasState({
+    nodes: [
+      {id: 'g', type: 'group', x: 0, y: 0, width: 1000, height: 1000, label: 'Plans'},
+      text('under', 150, 130),
+      {...text('over', 100, 100), width: 300, height: 200},
+    ],
+    edges: [],
+  });
+
+  it('is a group by its name, where the canvas can be edited', () => {
+    expect(heldAt(state, 30, -20, 1, true)?.id).toBe('g');
+    expect(heldAt(state, 500, 500, 1, true)).toBeNull();
+  });
+
+  it('is the card in front, however small the one under it', () => {
+    expect(heldAt(state, 200, 160, 1, true)?.id).toBe('over');
+    expect(heldAt(state, 200, 160, 1, false)?.id).toBe('over');
+  });
+
+  it('is the group around it, where the canvas can only be read', () => {
+    expect(heldAt(state, 500, 500, 1, false)?.id).toBe('g');
+  });
+});
+
 describe('grabAt', () => {
   const card = {x: 100, y: 100, width: 200, height: 120};
 
@@ -43,9 +68,18 @@ describe('grabAt', () => {
     expect(grabAt(card, 299, 219)).toBe('bottom-right');
   });
 
-  it('leaves what is beside the card to the canvas', () => {
-    expect(grabAt(card, 200, 90)).toBeNull();
-    expect(grabAt(card, 90, 160)).toBeNull();
+  it('draws a line from the dot at the middle of each side', () => {
+    expect(grabAt(card, 200, 76)).toBe('top');
+    expect(grabAt(card, 324, 160)).toBe('right');
+    expect(grabAt(card, 200, 244)).toBe('bottom');
+    expect(grabAt(card, 76, 160)).toBe('left');
+    // Never from inside the card: that moves it.
+    expect(grabAt(card, 200, 101)).toBe('move');
+  });
+
+  it('leaves the rest beside the card to the canvas', () => {
+    expect(grabAt(card, 160, 85)).toBeNull();
+    expect(grabAt(card, 85, 135)).toBeNull();
     expect(grabAt(card, 400, 400)).toBeNull();
   });
 
@@ -53,6 +87,9 @@ describe('grabAt', () => {
     const small = {x: 100, y: 100, width: 30, height: 20};
     expect(grabAt(small, 115, 110)).toBe('move');
     expect(grabAt(small, 125, 116)).toBe('bottom-right');
+    // Its dots are near its corners: each is still what the finger is on.
+    expect(grabAt(small, 115, 76)).toBe('top');
+    expect(grabAt(small, 131, 121)).toBe('bottom-right');
   });
 });
 

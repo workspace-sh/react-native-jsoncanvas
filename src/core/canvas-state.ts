@@ -35,10 +35,14 @@ export interface CanvasState {
   removeNode(nodeId: string): void;
   /** Another card with the same id in a card's place: its lines and its place in the stack stay. */
   replaceNode(node: CanvasNode): void;
+  /** Put a card at `index` in the stack, the last being on top: its lines stay. */
+  placeNode(nodeId: string, index: number): void;
   moveNode(nodeId: string, x: number, y: number): void;
   resizeNode(nodeId: string, width: number, height: number): void;
   addEdge(edge: CanvasEdge): void;
   removeEdge(edgeId: string): void;
+  /** Another line with the same id in a line's place. */
+  replaceEdge(edge: CanvasEdge): void;
 
   // Per-field update methods. Each is a type-safe alternative to the prior
   // updateNodeContent(nodeId, Partial<CanvasNode>) signature, which was
@@ -234,6 +238,20 @@ export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHi
     }
   }
 
+  /** A card's lines, each with its place in the list. */
+  function linesOf(nodeId: string): PlacedEdge[] {
+    return Array.from(edges.values(), (edge, index) => ({edge, index})).filter(({edge}) => edge.fromNode === nodeId || edge.toNode === nodeId);
+  }
+
+  /** A card taken out and put in at `index`, as `node`, with the lines it had. */
+  function putBack(node: CanvasNode, index: number): void {
+    const was = nodes.get(node.id);
+    if (!was) return;
+    const lines = linesOf(node.id);
+    record({type: 'removeNode', nodeId: node.id, node: was, index: indexIn(nodes, node.id), edges: lines});
+    record({type: 'addNode', node, index, edges: lines});
+  }
+
   function getDocument(): CanvasDocument {
     return {
       ...doc,
@@ -283,29 +301,17 @@ export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHi
     removeNode(nodeId: string): void {
       const node = nodes.get(nodeId);
       if (!node) return;
-      const connected: PlacedEdge[] = [];
-      let i = 0;
-      for (const edge of edges.values()) {
-        if (edge.fromNode === nodeId || edge.toNode === nodeId) connected.push({edge, index: i});
-        i++;
-      }
-      const op: Operation = {type: 'removeNode', nodeId, node, index: indexIn(nodes, nodeId), edges: connected};
+      const op: Operation = {type: 'removeNode', nodeId, node, index: indexIn(nodes, nodeId), edges: linesOf(nodeId)};
       record(op);
     },
 
     replaceNode(node: CanvasNode): void {
-      if (!nodes.has(node.id)) return;
-      this.transact(() => {
-        const index = indexIn(nodes, node.id);
-        const placed: PlacedEdge[] = [];
-        let i = 0;
-        for (const edge of edges.values()) {
-          if (edge.fromNode === node.id || edge.toNode === node.id) placed.push({edge, index: i});
-          i++;
-        }
-        this.removeNode(node.id);
-        record({type: 'addNode', node, index, edges: placed});
-      });
+      if (nodes.has(node.id)) this.transact(() => putBack(node, indexIn(nodes, node.id)));
+    },
+
+    placeNode(nodeId: string, index: number): void {
+      const node = nodes.get(nodeId);
+      if (node && indexIn(nodes, nodeId) !== index) this.transact(() => putBack(node, index));
     },
 
     moveNode(nodeId: string, x: number, y: number): void {
@@ -346,6 +352,16 @@ export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHi
       if (!edge) return;
       const op: Operation = {type: 'removeEdge', edgeId, edge, index: indexIn(edges, edgeId)};
       record(op);
+    },
+
+    replaceEdge(edge: CanvasEdge): void {
+      const was = edges.get(edge.id);
+      if (!was) return;
+      this.transact(() => {
+        const index = indexIn(edges, edge.id);
+        record({type: 'removeEdge', edgeId: edge.id, edge: was, index});
+        record({type: 'addEdge', edge, index});
+      });
     },
 
     updateNodeColor(nodeId: string, color: CanvasColor | undefined): void {

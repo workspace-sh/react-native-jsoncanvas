@@ -1,4 +1,4 @@
-import {cardAt, type CanvasNode, type CanvasState, type Rect, type ResizeHandle} from '../../core';
+import {cardAt, type CanvasNode, type CanvasState, type EdgeSide, type Rect, type ResizeHandle} from '../../core';
 
 /** How near a group's edge a tap is on the group, in points on screen: further in is the canvas in it. */
 const GROUP_EDGE = 14;
@@ -27,14 +27,64 @@ export function selectableAt(state: CanvasState, x: number, y: number, scale: nu
   return near.length > 0 ? near.reduce((a, b) => (a.width * a.height <= b.width * b.height ? a : b)) : null;
 }
 
+/**
+ * What a hold at a point is on: in a canvas that can be edited, what a tap
+ * there selects (a group by its name or its edge, as its inside is where new
+ * cards go). In one that can't, the front-most card, or the group around it.
+ */
+export function heldAt(state: CanvasState, x: number, y: number, scale: number, editable: boolean): CanvasNode | null {
+  return editable ? selectableAt(state, x, y, scale) : cardAt(state, x, y);
+}
+
 /** A group's label stands on its top edge: about this high, with the gap. */
 const LABEL_HEIGHT = 34;
 /** About how wide a label is. */
 const labelWidth = (label: string): number => 20 + label.length * 9;
 
-/** What a drag that starts at a point on screen does to the selected card, drawn at `card` on screen. */
-export function grabAt(card: Rect, x: number, y: number): 'move' | ResizeHandle | null {
+/** How far outside the middle of a card's side the dot is that a line is drawn from, in points. */
+export const DOT_AWAY = 24;
+/** How near a dot counts as on it. */
+const DOT_REACH = 22;
+
+/** The side whose dot is at a point on screen, for the selected card drawn at `card`: none where a corner is nearer. */
+export function dotAt(card: Rect, x: number, y: number): EdgeSide | null {
   'worklet';
+  const cx = card.x + card.width / 2;
+  const cy = card.y + card.height / 2;
+  const right = card.x + card.width;
+  const bottom = card.y + card.height;
+  const far = (px: number, py: number) => Math.hypot(x - px, y - py);
+  const corner = Math.min(far(card.x, card.y), far(right, card.y), far(card.x, bottom), far(right, bottom));
+  let side: EdgeSide | null = null;
+  let nearest = Math.min(DOT_REACH, corner);
+  const dots: [EdgeSide, number, number][] = [
+    ['top', cx, card.y - DOT_AWAY],
+    ['right', right + DOT_AWAY, cy],
+    ['bottom', cx, bottom + DOT_AWAY],
+    ['left', card.x - DOT_AWAY, cy],
+  ];
+  for (const [name, px, py] of dots) {
+    if (far(px, py) < nearest) {
+      nearest = far(px, py);
+      side = name;
+    }
+  }
+  return side;
+}
+
+/** What a drag does: moves the card, drags a corner, or draws a line from a side. */
+export type Grab = 'move' | ResizeHandle | EdgeSide;
+
+export function isSide(grab: Grab | null): grab is EdgeSide {
+  'worklet';
+  return grab === 'top' || grab === 'right' || grab === 'bottom' || grab === 'left';
+}
+
+/** What a drag that starts at a point on screen does to the selected card, drawn at `card` on screen. */
+export function grabAt(card: Rect, x: number, y: number): Grab | null {
+  'worklet';
+  const dot = dotAt(card, x, y);
+  if (dot !== null) return dot;
   const right = card.x + card.width;
   const bottom = card.y + card.height;
   if (x < card.x - HANDLE_REACH || y < card.y - HANDLE_REACH || x > right + HANDLE_REACH || y > bottom + HANDLE_REACH) return null;

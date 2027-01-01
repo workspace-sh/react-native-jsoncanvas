@@ -2,9 +2,10 @@ import React from 'react';
 import {Circle, Group, Path, Picture, RoundedRect, Shadow, type SkPicture} from 'react-native-skia';
 import {useDerivedValue, type SharedValue} from 'react-native-reanimated';
 import type {CanvasEdge, CanvasNode, Rect} from '../../core';
-import {edgePaths} from '../edges/geometry';
+import {edgePaths} from '../../core/line-geometry';
 import {resolveEdgeColor} from '../theme';
-import {frameOf, type FrameValues} from './types';
+import {DOT_AWAY} from './hits';
+import {frameOf, type Drawing, type FrameValues} from './types';
 
 /** The lifted card's drawing, and where it was drawn: it's moved by the difference to where the card is now. */
 export interface LiftedDrawing {
@@ -83,10 +84,12 @@ export function LiftedCard({node, frame, held, shown, drawing}: {
 }
 
 const HANDLE_RADIUS = 6;
+const DOT_RADIUS = 5;
 
-/** The selected card's outline and its four handles: over the canvas, the same size on screen at every zoom. */
-export function SelectionOutline({frame, camera, tint, visible}: {
+/** The selected card's outline, its four handles, and the dot at each side that a line is drawn from: over the canvas, the same size on screen at every zoom. */
+export function SelectionOutline({frame, drawing, camera, tint, visible}: {
   frame: FrameValues;
+  drawing: Drawing;
   camera: {translateX: SharedValue<number>; translateY: SharedValue<number>; scale: SharedValue<number>};
   tint: string;
   visible: boolean;
@@ -99,6 +102,13 @@ export function SelectionOutline({frame, camera, tint, visible}: {
   const right = useDerivedValue(() => x.value + width.value);
   const bottom = useDerivedValue(() => y.value + height.value);
   const r = useDerivedValue(() => 8 * camera.scale.value + 2);
+  const cx = useDerivedValue(() => x.value + width.value / 2);
+  const cy = useDerivedValue(() => y.value + height.value / 2);
+  const above = useDerivedValue(() => y.value + 2 - DOT_AWAY);
+  const below = useDerivedValue(() => bottom.value - 2 + DOT_AWAY);
+  const before = useDerivedValue(() => x.value + 2 - DOT_AWAY);
+  const after = useDerivedValue(() => right.value - 2 + DOT_AWAY);
+  const dots = useDerivedValue(() => (drawing.side.value === null ? 1 : 0));
   return (
     <Group opacity={visible ? 1 : 0}>
       <RoundedRect x={x} y={y} width={width} height={height} r={r} style="stroke" strokeWidth={2} color={tint} />
@@ -106,6 +116,12 @@ export function SelectionOutline({frame, camera, tint, visible}: {
       <Handle x={right} y={y} tint={tint} />
       <Handle x={x} y={bottom} tint={tint} />
       <Handle x={right} y={bottom} tint={tint} />
+      <Group opacity={dots}>
+        <Circle cx={cx} cy={above} r={DOT_RADIUS} color={tint} />
+        <Circle cx={after} cy={cy} r={DOT_RADIUS} color={tint} />
+        <Circle cx={cx} cy={below} r={DOT_RADIUS} color={tint} />
+        <Circle cx={before} cy={cy} r={DOT_RADIUS} color={tint} />
+      </Group>
     </Group>
   );
 }

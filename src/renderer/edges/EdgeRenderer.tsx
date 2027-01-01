@@ -9,7 +9,7 @@ import {
 } from 'react-native-skia';
 import {canvasFont} from '../fonts';
 import type {CanvasEdge, CanvasNode, Rect} from '../../core';
-import {connectionPoint, controlPoints, endAngle} from './geometry';
+import {connectionPoint, controlPoints, endAngle} from '../../core/line-geometry';
 import {devFlags} from '../devFlags';
 import {EDGE_LABEL_TEXT_COLOR, resolveEdgeColor} from '../theme';
 import {EDGE_LABEL} from '../metrics';
