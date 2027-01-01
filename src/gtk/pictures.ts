@@ -48,13 +48,18 @@ async function load(path: string): Promise<Picture> {
   return { surface, width: pixbuf.getWidth(), height: pixbuf.getHeight() };
 }
 
-/** `pathOf` says where a card's file is on this device; null for one that isn't to be shown. */
+/**
+ * `pathOf` says where a card's file is on this device; null for one that isn't
+ * to be shown, undefined while that isn't known yet. Another function says
+ * that an answer changed: the canvas is drawn again.
+ */
 export function usePictures(
-  pathOf: ((file: string) => string | null) | undefined,
+  pathOf: ((file: string) => string | null | undefined) | undefined,
   redraw: () => void,
 ): PictureOf {
   const where = useRef(pathOf);
   where.current = pathOf;
+  useEffect(redraw, [pathOf, redraw]);
   const gone = useRef(false);
   /** Files that weren't there, or weren't whole, by path: looked at again as they change. */
   const awaited = useRef(new Map<string, Gio.FileMonitor>());
