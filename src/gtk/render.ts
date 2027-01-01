@@ -15,6 +15,7 @@
  */
 
 import * as cairo from '@gtkx/cairo';
+import * as PangoCairo from '@gtkx/gi/pangocairo';
 import { COLOR_PRESETS as PRESETS } from '../core/colors.js';
 import { parseCanvas } from '../core/serialization.js';
 import {
@@ -27,12 +28,16 @@ import type {
   CanvasDocument,
   CanvasNode,
   CanvasEdge,
+  EdgeSide,
   Rect,
 } from '../core/types.js';
+import { sideTowards } from '../core/lines.js';
+import { DOT_AWAY } from '../renderer/editing/hits.js';
+import type { Lining } from './useCanvasEditing.js';
 import type { Picture, PictureOf } from './pictures.js';
-import { drawCardText } from './text.js';
+import { drawCardText, labelLayout } from './text.js';
 
-export type Rgb = [number, number, number];
+export type Rgb = readonly [number, number, number];
 
 /** HSL (degrees, %, %) → RGB in Cairo's 0–1 range. */
 function hslToRgb(h: number, s: number, l: number): Rgb {
@@ -133,6 +138,41 @@ function drawEdge(
   ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
   ctx.stroke();
 
+  drawArrows(ctx, edge, a, b, cp1, cp2);
+
+  if (edge.label) {
+    const x = 0.125 * a.x + 0.375 * cp1.x + 0.375 * cp2.x + 0.125 * b.x;
+    const y = 0.125 * a.y + 0.375 * cp1.y + 0.375 * cp2.y + 0.125 * b.y;
+    drawLabel(ctx, edge.label, { x, y }, colorOf(edge.color));
+  }
+}
+
+/** A line's label on its middle: white on the line's own colour. */
+function drawLabel(
+  ctx: cairo.Context,
+  text: string,
+  middle: Point,
+  color: Rgb,
+): void {
+  const { layout, width, height } = labelLayout(text);
+  const w = width + 16;
+  const h = height + 6;
+  roundedRect(ctx, middle.x - w / 2, middle.y - h / 2, w, h, 6);
+  ctx.setSourceRgba(...color, 1);
+  ctx.fill();
+  ctx.setSourceRgba(1, 1, 1, 1);
+  ctx.moveTo(middle.x - width / 2, middle.y - height / 2);
+  PangoCairo.showLayout(ctx, layout);
+}
+
+function drawArrows(
+  ctx: cairo.Context,
+  edge: Pick<CanvasEdge, 'fromEnd' | 'toEnd'>,
+  a: Point,
+  b: Point,
+  cp1: Point,
+  cp2: Point,
+): void {
   // An arrow where it goes to unless it says none, and where it comes from only if it says so.
   if (edge.toEnd !== 'none') arrowHead(ctx, b, endAngle(b, cp2));
   if (edge.fromEnd === 'arrow') arrowHead(ctx, a, endAngle(a, cp1));
@@ -307,6 +347,9 @@ export function drawCanvas(
   writing: string | null = null,
   /** The picture a file card shows; one without says its file's name. */
   pictureOf?: PictureOf,
+  /** The selected line, edged in the accent colour. */
+  selectedLine: string | null = null,
+  accent: Rgb = [0.21, 0.52, 0.89],
 ): void {
   const dark = scheme === 'dark';
   ctx.setSourceRgba(
@@ -346,7 +389,11 @@ export function drawCanvas(
     }
   }
 
-  for (const edge of model.edges) drawEdge(ctx, edge, model.byId);
+  for (const edge of model.edges) {
+    if (edge.id === selectedLine)
+      drawHalo(ctx, edge, model.byId, accent, camera);
+    drawEdge(ctx, edge, model.byId);
+  }
 
   // What's on screen, in the canvas's units.
   const left = -camera.tx / camera.scale;
@@ -383,7 +430,69 @@ export function drawCanvas(
   ctx.restore();
 }
 
-/** A selected card's outline, and the squares at its corners that resize it: the same size however far in the canvas is. */
+/** The selected line's edge, as wide on screen at every zoom. */
+function drawHalo(
+  ctx: cairo.Context,
+  edge: CanvasEdge,
+  byId: ReadonlyMap<string, CanvasNode>,
+  accent: Rgb,
+  camera: Camera,
+): void {
+  const from = byId.get(edge.fromNode);
+  const to = byId.get(edge.toNode);
+  if (!from || !to) return;
+  const a = connectionPoint(from, edge.fromSide);
+  const b = connectionPoint(to, edge.toSide);
+  const { cp1, cp2 } = controlPoints(a, b, edge.fromSide, edge.toSide);
+  ctx.setSourceRgba(...accent, 1);
+  ctx.setLineWidth(Math.max(2, 8 / camera.scale));
+  ctx.newPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
+  ctx.stroke();
+}
+
+/** A line as it's being drawn from a card's side, and the card it would join. */
+export function drawLining(
+  ctx: cairo.Context,
+  { from, side, tip, target }: Lining,
+  camera: Camera,
+  accent: Rgb,
+): void {
+  const a = connectionPoint(from, side);
+  const end = target ?? { ...tip, width: 0, height: 0 };
+  // On nothing it arrives as it would at a card there: along the way it's mostly going.
+  const along = Math.abs(tip.x - a.x) > Math.abs(tip.y - a.y);
+  const toSide: EdgeSide = target
+    ? sideTowards(target, a)
+    : along
+    ? tip.x > a.x
+      ? 'left'
+      : 'right'
+    : tip.y > a.y
+    ? 'top'
+    : 'bottom';
+  const b = connectionPoint(end, toSide);
+  const { cp1, cp2 } = controlPoints(a, b, side, toSide);
+  ctx.save();
+  ctx.translate(camera.tx, camera.ty);
+  ctx.scale(camera.scale, camera.scale);
+  ctx.setSourceRgba(...accent, 1);
+  if (target) {
+    roundedRect(ctx, target.x, target.y, target.width, target.height, 8);
+    ctx.setLineWidth(3 / camera.scale);
+    ctx.stroke();
+  }
+  ctx.setLineWidth(2);
+  ctx.newPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
+  ctx.stroke();
+  drawArrows(ctx, {}, a, b, cp1, cp2);
+  ctx.restore();
+}
+
+/** A selected card's outline, the handles at its corners that resize it and the dots at its sides that lines are drawn from: the same size however far in the canvas is. */
 export function drawSelection(
   ctx: cairo.Context,
   card: Rect,
@@ -410,6 +519,17 @@ export function drawSelection(
         ctx.setSourceRgba(...accent, 1);
         ctx.stroke();
       }
+    }
+    ctx.setSourceRgba(...accent, 1);
+    for (const [cx, cy] of [
+      [x + width / 2, y - DOT_AWAY],
+      [x + width + DOT_AWAY, y + height / 2],
+      [x + width / 2, y + height + DOT_AWAY],
+      [x - DOT_AWAY, y + height / 2],
+    ]) {
+      ctx.newPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
   ctx.restore();

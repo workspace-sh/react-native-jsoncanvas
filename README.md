@@ -261,7 +261,7 @@ import {CanvasView} from '@workspace.sh/react-native-jsoncanvas/gtk';
 - **Draws:** text, file, link and group nodes as coloured cards, text as
   Markdown laid out by Pango, files and links by their name or URL; the
   pictures `picturePath` says where to find; edges with their end styles;
-  the minimap. Not yet: pictures on the web, Canvas Candy and edge labels.
+  their labels; the minimap. Not yet: pictures on the web and Canvas Candy.
 - **Editing:** pass `editable`, with `documentId` and `onChange`, and give
   what it hands out back as `source`. A press selects a card and a drag
   from it moves it, its corners resize it, a double-click writes in it, or
@@ -270,8 +270,12 @@ import {CanvasView} from '@workspace.sh/react-native-jsoncanvas/gtk';
   written in the editor `renderTextEditor` returns. Only the changed cards'
   lines differ in the text handed out. A canvas that isn't `editable` is
   never changed and `onChange` is never called.
+- **Lines:** drag from a dot beside the selected card to another card, or to
+  nothing for a new one there; a click on a dot puts a joined card beside it.
+  A press on a line selects it, Delete takes it away, and the editor's
+  `changeLine` sets its label and arrows.
 - **Menus and opening:** `onMenu` says a menu was asked for (the right
-  button, a finger held down, Menu or Shift+F10), on which card and where;
+  button, a finger held down, Menu or Shift+F10), on which card or line and where;
   the app shows its own. `onActivate` is a double-click or Enter on a file,
   a link or a group. Both work in a canvas that's only viewed.
 

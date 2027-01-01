@@ -34,4 +34,11 @@ export type {
   CanvasTextEditorProps,
 } from './useCanvasEditing.js';
 export { parseCanvas, serializeCanvas } from '../core/index.js';
-export { isImageFile, type CanvasNode, type NewCard } from '../core/index.js';
+export {
+  arrowsOf,
+  isImageFile,
+  type Arrows,
+  type CanvasEdge,
+  type CanvasNode,
+  type NewCard,
+} from '../core/index.js';
