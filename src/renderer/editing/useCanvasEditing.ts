@@ -61,6 +61,8 @@ export interface Writing {
   nodeId: string;
   /** Where the camera goes for it, and stays while it's written in. */
   at: {tx: number; ty: number; s: number};
+  /** Where it was before, and goes back to. */
+  back: {tx: number; ty: number; s: number};
   /** The text the writing began with. */
   text: string;
   /** The card as it is written in: it grows with its text. */
@@ -256,7 +258,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const {viewport: v, insets: i} = viewRef.current;
     // The keyboard is about half of a phone upright; the editor keeps to what it leaves.
     const to = writingCamera(node, {width: v.width, top: i.top, bottom: v.height * 0.55});
-    setWriting({nodeId, text: node.text, card: node, at: to, shown: false});
+    setWriting({nodeId, text: node.text, card: node, at: to, back, shown: false});
     cameraMoved();
     animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w ? {...w, shown: true} : w)));
   }, [current, editable, camera, animateCamera, cameraMoved, setSelectedId]);

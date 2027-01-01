@@ -480,14 +480,17 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
 
   // Debounced persistence of view state
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Where the camera goes back to once the text being written is done: the reader's place, not the writing's. */
+  const writingBack = useRef<{tx: number; ty: number; s: number} | null>(null);
   const saveViewState = useCallback(() => {
     if (!onViewStateChange) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
+      const back = writingBack.current;
       onViewStateChange({
-        translateX: translateX.value,
-        translateY: translateY.value,
-        scale: scale.value,
+        translateX: back ? back.tx : translateX.value,
+        translateY: back ? back.ty : translateY.value,
+        scale: back ? back.s : scale.value,
       });
     }, 300);
   }, [onViewStateChange, translateX, translateY, scale]);
@@ -659,6 +662,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   });
   const editorRef = useRef(editing.editor);
   editorRef.current = editing.editor;
+  writingBack.current = editing.writing?.back ?? null;
 
   // Toggle state: which node we last zoomed into. Re-tapping the same node
   // returns to fit-all; tapping a different node zooms there.
