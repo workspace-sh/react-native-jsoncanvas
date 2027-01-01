@@ -111,6 +111,11 @@ export interface CanvasEditor {
   select: (nodeId: string | null) => void;
   /** Move the selected card by so much, in the canvas's units. */
   nudge: (dx: number, dy: number) => void;
+  /**
+   * Bring a card into sight, where it isn't, and say where it is in the view, for something of the app's to point
+   * at: in a canvas that's only read too. Null when there's no such card, or nothing has been drawn yet.
+   */
+  showCard: (nodeId: string) => Rect | null;
   undo: () => void;
   redo: () => void;
 }
@@ -542,6 +547,20 @@ export function useCanvasEditing({
         setSelectedId(card.id);
         const to = camera.current && revealed(card, camera.current);
         if (to) moveCamera(to);
+      },
+      showCard: nodeId => {
+        const card = current()?.getNode(nodeId);
+        const now = camera.current;
+        if (!card || now === null || viewport() === null) return null;
+        const to = revealed(card, now);
+        if (to) moveCamera(to);
+        const { tx, ty, scale } = to ?? now;
+        return {
+          x: card.x * scale + tx,
+          y: card.y * scale + ty,
+          width: card.width * scale,
+          height: card.height * scale,
+        };
       },
       changeLine: (to, edgeId) => {
         const id = edgeId ?? lineRef.current;
