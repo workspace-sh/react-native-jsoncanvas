@@ -961,7 +961,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   }, []);
 
   const [cursor, setCursor] = useState<ReturnType<typeof cursorFor>>('auto');
-  const {cursorAt} = editing;
+  const {cursorAt, click} = editing;
   useEffect(() => {
     // A window point less `measureInWindow`'s origin landed on the wrong
     // card in Workspace on macOS 27, where that origin comes back negated.
@@ -1092,6 +1092,11 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   onCanvasContextMenuRef.current = onCanvasContextMenu;
   const wantsContextClicks = onNodeContextMenu !== undefined;
   const isWriting = editing.writing !== null;
+  // What's selected has the keyboard, however it came to be: pressed, added from the host's menu, or written in until now.
+  const chosenId = editing.selection?.ids?.[0] ?? editing.line?.id ?? null;
+  useEffect(() => {
+    if (chosenId !== null && !isWriting) keys.current?.focus();
+  }, [chosenId, isWriting]);
   useEffect(() => {
     const source = scrollWheelEvents ?? jsonCanvasGestureEvents;
     if (!source || !wantsContextClicks) return;
@@ -1159,6 +1164,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
           // Halt any in-flight camera animation so the user's pan takes over
           // from the currently rendered position.
           animCancelled.value = true;
+          click.value = {...click.value, still: false};
           // Manual gesture — invalidate any sticky fit/recenter intent so
           // sidebar toggle won't snap the camera back.
           scheduleOnRN(setLastAction, 'manual');
@@ -1224,7 +1230,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
             scheduleOnRN(saveViewState);
           }
         }),
-    [translateX, translateY, scale, prevTranslateX, prevTranslateY, animCancelled, setLastAction, saveViewState, systemEdge, isPinching, pinchEndedAt, panFromPinch, panPaused, bounds, viewportWidth, viewportHeight, nameRevealed, hideRevealed],
+    [translateX, translateY, scale, prevTranslateX, prevTranslateY, animCancelled, setLastAction, saveViewState, systemEdge, isPinching, pinchEndedAt, panFromPinch, panPaused, bounds, viewportWidth, viewportHeight, nameRevealed, hideRevealed, click],
   );
 
   // Trackpad pinch to zoom

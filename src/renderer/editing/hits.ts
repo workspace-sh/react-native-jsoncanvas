@@ -7,6 +7,9 @@ export const LINE_REACH = 14;
 /** How far outside a card's corner its handle reaches, in points: a 44-point target around it. */
 const HANDLE_REACH = 24;
 
+/** A group's label stands on its top edge: about this high, with the gap. */
+const LABEL_HEIGHT = 34;
+
 /**
  * What a tap at a point is on, in a canvas that can be edited: the card in
  * front there, or a group by its edge or its label. A group's inside is
@@ -77,8 +80,6 @@ export function pressedAt(map: PressMap, x: number, y: number, scale: number): n
   return group;
 }
 
-/** A group's label stands on its top edge: about this high, with the gap. */
-const LABEL_HEIGHT = 34;
 /** About how wide a label is. */
 const labelWidth = (label: string): number => 20 + label.length * 9;
 

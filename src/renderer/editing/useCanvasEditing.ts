@@ -50,6 +50,8 @@ const LEAST_LINE = 36;
 const ALIGN_REACH = 6;
 /** The most cards one is lined up with. */
 const ALIGN_WITH = 80;
+/** A press that goes further than this, in points, before it's let go is a drag: as the canvas's own pan has it. */
+const CLICK_REACH = 3;
 /** A second click this near the first, in points, is a double-click. */
 const DOUBLE_CLICK_REACH = 5;
 /** Typing is handed to the host this long after the last letter, and as it ends. */
@@ -551,17 +553,29 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (hit || selectedRef.current !== null || lineRef.current !== null) select(hit?.id ?? null);
   }, [current, camera, editable, addJoined, beginWriting, select, mouse, onSecondClick]);
 
+  /** Where a mouse button went down, and that no drag was made of it: react-native-macos's taps end at 0, 0, and however far they went. */
+  const click = useSharedValue({x: 0, y: 0, still: false});
   const tapGesture = useMemo(
-    () =>
-      Gesture.Tap()
-        .maxDistance(mouse ? 3 : 10)
+    () => {
+      const tap = Gesture.Tap()
+        .maxDistance(mouse ? CLICK_REACH : 10)
         // A mouse button held still for a while is still a click: there's no long press.
         .maxDuration(mouse ? 10_000 : 350)
         .onEnd((event, success) => {
           'worklet';
-          if (success) scheduleOnRN(onTap, event.x, event.y);
-        }),
-    [onTap, mouse],
+          if (!success) return;
+          if (!mouse) scheduleOnRN(onTap, event.x, event.y);
+          else if (click.value.still) scheduleOnRN(onTap, click.value.x, click.value.y);
+        });
+      if (!mouse) return tap;
+      return tap
+        .onTouchesDown(event => {
+          'worklet';
+          const touch = event.allTouches[0];
+          if (touch) click.value = {x: touch.x, y: touch.y, still: true};
+        });
+    },
+    [onTap, mouse, click],
   );
 
   /** A long press on nothing that has a menu: a new card there. True when it was taken. */
@@ -591,6 +605,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const down = useSharedValue({x: 0, y: 0});
   const start = useSharedValue({x: 0, y: 0, width: 0, height: 0, tx: 0, ty: 0});
   const finger = useSharedValue({x: 0, y: 0, dx: 0, dy: 0});
+  /** When the canvas last moved along at an edge. */
+  const scrolledAt = useSharedValue(0);
   const resizing = useRef<Rect | null>(null);
 
   // With a mouse, a card is moved by the press that selects it: what it's on is known here, before anything is heard of it in React.
@@ -782,7 +798,11 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
         })
         .onStart(() => {
           'worklet';
+          click.value = {...click.value, still: false};
           const what = under.value ?? 'move';
+          // Not where the last drag ended: the first frame can come before the first move.
+          finger.value = {x: down.value.x, y: down.value.y, dx: 0, dy: 0};
+          scrolledAt.value = Date.now();
           grabbed.value = what;
           start.value = {...frameOf(lifting.frame), tx: camera.translateX.value, ty: camera.translateY.value};
           near.value = [];
@@ -826,14 +846,17 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
           // Taken over by the system too (a call, a swipe): what the finger did still counts.
           scheduleOnRN(onDrop, what === 'move' ? frameOf(lifting.frame) : null, lifts.value);
         }),
-    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, until, held, lifting, lifts, lines, near, guides, side, lineFrom, tip, target, lineUntil, follow, onGrab, onDrop, onLineDrop, mouse, pressable, chosen, onPress],
+    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, scrolledAt, until, held, lifting, lifts, lines, near, guides, side, lineFrom, tip, target, lineUntil, follow, onGrab, onDrop, onLineDrop, mouse, pressable, chosen, onPress, click],
   );
 
-  // A card held at the edge of the screen: the canvas moves along under it.
-  const scroll = useFrameCallback(info => {
+  // A card held at the edge of the screen: the canvas moves along under it. By the clock and not the frame's own time,
+  // which on react-native-macos is counted from two different starts.
+  const scroll = useFrameCallback(() => {
     'worklet';
     if (grabbed.value === null) return;
-    const ms = Math.min(50, info.timeSincePreviousFrame ?? 16);
+    const now = Date.now();
+    const ms = Math.max(0, Math.min(50, now - scrolledAt.value));
+    scrolledAt.value = now;
     const dx = edgeScroll(finger.value.x, 0, viewport.width, ms);
     const dy = edgeScroll(finger.value.y, top, viewport.height - bottom, ms);
     if (dx === 0 && dy === 0) return;
@@ -852,6 +875,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
 
   return {
     cursorAt,
+    /** Marked not `still` as the canvas is dragged. */
+    click,
     selection: selected && editable ? {ids, lifting, drawing, writing: isWriting} : null,
     line: editable ? line : null,
     writing,

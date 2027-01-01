@@ -124,10 +124,10 @@ Render it beside the `CanvasView`, in the same coordinates. The example app
 (`example/expo-app/nodeMenu.tsx`) offers what Workspace does: copy, share
 and open.
 
-### Editing (iOS)
+### Editing (iOS and macOS)
 
 `editable` lets a canvas be changed. There's no mode to enter: moving around
-works as before, and a card is changed by tapping it first.
+works as before, and a card is changed by tapping it first. On iOS:
 
 | | Nothing selected | A card selected |
 |---|---|---|
@@ -136,6 +136,22 @@ works as before, and a card is changed by tapping it first.
 | Tap empty canvas | — | Deselects |
 | Long-press empty canvas | A new text card there | The same |
 | Tap or long-press a line | Selects it | The same |
+
+On the Mac, with a mouse or a trackpad and a keyboard:
+
+| | |
+|---|---|
+| Press on a card, or a line | Selects it |
+| Drag a card | Moves it, selected or not; from the selected one's corners and dots, as on iOS |
+| Drag empty canvas, scroll, pinch | Moves around and zooms, as without `editable` |
+| Double-click a text card | Writes in it, where it is |
+| Double-click another card | `onNodeOpen`: open its file, or name the group |
+| Double-click empty canvas | A new text card there |
+| Right-click | Selects what's there; `onNodeContextMenu`, `onLineContextMenu` or `onCanvasContextMenu` shows the host's menu |
+| Delete | Deletes what's selected |
+| Return, Escape | Writes in the selected card; finishes writing, or deselects |
+| Arrows | Move the selected card by 1, with Shift by 10 |
+| ⌘D | Duplicates |
 
 ```tsx
 const canvas = useRef<CanvasEditor>(null);
@@ -154,6 +170,10 @@ A line let go on a card joins the two. Let go on empty canvas, it makes a new
 text card there, joined and ready to type in; so does tapping the dot. Let go
 over its own card, it makes nothing. A card being moved lines up with the ones
 near it, with a guide drawn while it does.
+
+One view can go from canvas to canvas: give each its own `documentId`, and an
+`onChange` of its own. What was being written in the last one is handed to the
+`onChange` that one had.
 
 `editor` is what a host's own buttons call: `add`, `write`, `duplicate`,
 `remove`, `change` (a card into another kind), `name` (a group), `color`,
