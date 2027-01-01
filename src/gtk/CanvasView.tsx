@@ -5,17 +5,31 @@ import {
   GtkBox,
   GtkButton,
   GtkDrawingArea,
+  GtkEventControllerKey,
   GtkEventControllerMotion,
   GtkEventControllerScroll,
+  GtkGestureClick,
   GtkGestureDrag,
   GtkGestureZoom,
   GtkOverlay,
 } from '@gtkx/jsx/gtk';
 import { useProperty } from '@gtkx/react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
+import { cursorFor } from '../renderer/editing/hits.js';
+import { useCanvasDocument } from '../renderer/editing/useCanvasDocument.js';
+import {
+  canvasModel,
   drawCanvas,
   drawMinimap,
+  drawSelection,
   fitCamera,
   panBy,
   parseCanvasDocument,
@@ -23,6 +37,28 @@ import {
   zoomAt,
   type Camera,
 } from './render.js';
+import { BODY_SIZE, PADDING } from './text.js';
+import {
+  useCanvasEditing,
+  type CanvasEditingState,
+  type CanvasEditor,
+  type RenderTextEditor,
+} from './useCanvasEditing.js';
+
+/** How far an arrow key moves a card, in the canvas's units, and with Shift. */
+const STEP = 1;
+const LONG_STEP = 10;
+const ARROWS: ReadonlyMap<number, readonly [number, number]> = new Map([
+  [Gdk.KEY_Left, [-1, 0]],
+  [Gdk.KEY_Right, [1, 0]],
+  [Gdk.KEY_Up, [0, -1]],
+  [Gdk.KEY_Down, [0, 1]],
+]);
+
+/** Whether a press was a finger's. (Reading it with no event trips a GDK assertion, which a synthesised press can.) */
+const isFinger = (gesture: Gtk.Gesture): boolean =>
+  gesture.getCurrentEvent() !== null &&
+  gesture.getCurrentEventDevice()?.getSource() === Gdk.InputSource.TOUCHSCREEN;
 
 /** The same two schemes as the React Native renderer's `ColorScheme`. */
 export type ColorScheme = 'light' | 'dark';
@@ -108,6 +144,11 @@ type CameraAction = 'fit' | 'recenter' | 'manual';
  *   GTK canvas application does;
  * - drag pans, for a mouse without a scroll wheel and for touch;
  * - pinch zooms about the gesture's own centre.
+ *
+ * In an `editable` one a press on a card selects it and a drag from there
+ * moves it, its corners resize it, and a double-click writes in it, or makes
+ * a new one on empty canvas. A finger selects with a tap and moves what's
+ * selected, so a drag still goes round the canvas.
  */
 export function CanvasView({
   source,
@@ -117,8 +158,29 @@ export function CanvasView({
   sidebarShown = false,
   colorScheme,
   minimap = false,
+  documentId,
+  editable = false,
+  onChange,
+  onEditingChange,
+  renderTextEditor,
+  ref,
 }: {
   source: string;
+  /**
+   * Which canvas this is: with the same one, another `source` is that canvas
+   * changed (here, or on another device), and the view and what can be undone
+   * stay. Left out, every other `source` is another canvas.
+   */
+  documentId?: string;
+  /** Cards can be selected and changed. Off, nothing here is, and `onChange` is never called. */
+  editable?: boolean;
+  /** The canvas as text, after each change: to save, and to give back as `source`. Only the changed cards' lines differ. */
+  onChange?: (source: string) => void;
+  /** What's selected and being done, for the app's own controls. */
+  onEditingChange?: (state: CanvasEditingState) => void;
+  /** The app's own editor for a card's text, put where the card is. Without one, text can't be written. */
+  renderTextEditor?: RenderTextEditor;
+  ref?: Ref<CanvasEditor>;
   label?: string;
   /** Where this document was last left. Applied once, at the first draw. */
   initialCamera?: Camera;
@@ -135,8 +197,17 @@ export function CanvasView({
   minimap?: boolean;
 }) {
   const scheme = useCanvasColorScheme(colorScheme);
-  const model = useMemo(() => parseCanvasDocument(source), [source]);
+  const doc = useCanvasDocument(source, documentId, onChange);
+  // Not a canvas: thrown, for the app to say so where it would be drawn.
+  const model = useMemo(
+    () =>
+      doc.document ? canvasModel(doc.document) : parseCanvasDocument(source),
+    [doc.document, source],
+  );
 
+  const overlayRef = useRef<Gtk.Overlay | null>(null);
+  /** What holds the editor of the card being written in. */
+  const editorRef = useRef<Gtk.Box | null>(null);
   const areaRef = useRef<Gtk.DrawingArea | null>(null);
   /** `null` until the first draw, which is when the viewport size is known. */
   const camera = useRef<Camera | null>(null);
@@ -189,6 +260,8 @@ export function CanvasView({
 
   const redraw = useCallback((): void => {
     areaRef.current?.queueDraw();
+    // The editor goes where its card does.
+    if (editorRef.current !== null) overlayRef.current?.queueAllocate();
   }, []);
 
   /** Write the camera down now, cancelling anything scheduled. */
@@ -213,10 +286,15 @@ export function CanvasView({
 
   // A new document gets a fresh fit rather than inheriting the last one's
   // camera, which would open it off-screen.
+  const { opened } = doc;
   useEffect(() => {
     camera.current = null;
     redraw();
-  }, [model, redraw]);
+  }, [opened, redraw]);
+  useEffect(redraw, [model, redraw]);
+
+  /** How far in the canvas is while a card is written in: its text is that size. */
+  const [writingScale, setWritingScale] = useState(1);
 
   const drawFunc = useCallback(
     (
@@ -235,8 +313,22 @@ export function CanvasView({
         // the component knows the widget's size at all.
         lastSize.current = { width, height };
       }
-      drawCanvas(cr, model, width, height, camera.current, scheme);
-      if (minimap) drawMinimap(cr, model, width, height, camera.current, scheme);
+      const now = camera.current;
+      const { drawn, selectedId, writtenId } = editing.current!;
+      const nodes = drawn(model.nodes);
+      const shown =
+        nodes === model.nodes
+          ? model
+          : { ...model, nodes, byId: new Map(nodes.map(n => [n.id, n])) };
+      const written = writtenId();
+      drawCanvas(cr, shown, width, height, now, scheme, written);
+      const card = shown.byId.get(written ?? selectedId ?? '');
+      if (card) {
+        const { red, green, blue } =
+          Adw.StyleManager.getDefault().getAccentColorRgba();
+        drawSelection(cr, card, now, [red, green, blue], written === null);
+      }
+      if (minimap) drawMinimap(cr, shown, width, height, now, scheme);
     },
     [model, scheme, minimap],
   );
@@ -246,6 +338,7 @@ export function CanvasView({
       camera.current = next;
       lastAction.current = action;
       moved.current = true;
+      setWritingScale(next.scale);
       if (saveTimer.current !== null) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => {
         saveTimer.current = null;
@@ -273,6 +366,92 @@ export function CanvasView({
     if (width <= 0 || height <= 0) return null;
     return { width, height };
   }, []);
+
+  const cameraMoved = useCallback((): void => {
+    lastAction.current = 'manual';
+  }, []);
+  const focus = useCallback((): void => {
+    areaRef.current?.grabFocus();
+  }, []);
+  const edits = useCanvasEditing({
+    editable,
+    doc,
+    camera,
+    viewport,
+    moveCamera: apply,
+    cameraMoved,
+    redraw,
+    focus,
+    ...(onEditingChange ? { onEditingChange } : {}),
+  });
+  const editing = useRef<typeof edits>(null);
+  editing.current = edits;
+  useImperativeHandle(ref, () => edits.editor, [edits.editor]);
+  useEffect(redraw, [edits.selectedId, edits.writing, redraw]);
+
+  /** Looked at on each frame while a card is dragged, and only then. */
+  const watchEdges = useCallback((): void => {
+    let last = Date.now();
+    areaRef.current?.addTickCallback(() => {
+      const now = Date.now();
+      const ms = Math.min(50, now - last);
+      last = now;
+      return editing.current!.onFrame(ms);
+    });
+  }, []);
+
+  const onKeyPressed = (keyval: number, state: number): boolean => {
+    const { editor, selectedId } = edits;
+    if (!editable || selectedId === null) return false;
+    // eslint-disable-next-line no-bitwise -- a GDK modifier mask is a bit field
+    const has = (mask: number) => (state & mask) !== 0;
+    if (has(Gdk.ModifierType.ALT_MASK)) return false;
+    if (has(Gdk.ModifierType.CONTROL_MASK)) {
+      if (keyval !== Gdk.KEY_d) return false;
+      editor.duplicate();
+      return true;
+    }
+    const arrow = ARROWS.get(keyval);
+    if (arrow) {
+      const by = has(Gdk.ModifierType.SHIFT_MASK) ? LONG_STEP : STEP;
+      editor.nudge(arrow[0] * by, arrow[1] * by);
+      return true;
+    }
+    switch (keyval) {
+      case Gdk.KEY_Delete:
+      case Gdk.KEY_KP_Delete:
+      case Gdk.KEY_BackSpace:
+        editor.remove();
+        return true;
+      case Gdk.KEY_Return:
+      case Gdk.KEY_KP_Enter:
+        editor.write();
+        return true;
+      case Gdk.KEY_Escape:
+        editor.select(null);
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  /** The editor is where its card is drawn. */
+  const placeEditor = useCallback(
+    (widget: Gtk.Widget, place: Gdk.Rectangle): boolean => {
+      const now = camera.current;
+      if (widget !== editorRef.current || now === null) return false;
+      const { drawn, writtenId } = editing.current!;
+      const id = writtenId();
+      const card = drawn(model.nodes).find(n => n.id === id);
+      if (!card) return false;
+      place.x = Math.round(card.x * now.scale + now.tx);
+      place.y = Math.round(card.y * now.scale + now.ty);
+      place.width = Math.round(card.width * now.scale);
+      place.height = Math.round(card.height * now.scale);
+      return true;
+    },
+    [model],
+  );
 
   const fit = useCallback((): void => {
     const size = viewport();
@@ -386,35 +565,67 @@ export function CanvasView({
 
   return (
     <GtkOverlay
+      ref={overlayRef}
       hexpand
       vexpand
+      overflow={Gtk.Overflow.HIDDEN}
+      onGetChildPosition={placeEditor}
       // Bottom trailing corner, the same corner the macOS floating panel
       // takes, and in the same order: recentre then fit. Two buttons over
       // a drawing area rather than in the header bar, because they act on
       // the view rather than on the document — and because the header bar
       // belongs to the pane, which shows markdown just as often.
       overlays={
-        <GtkBox
-          orientation={Gtk.Orientation.HORIZONTAL}
-          spacing={6}
-          halign={Gtk.Align.END}
-          valign={Gtk.Align.END}
-          marginEnd={12}
-          marginBottom={12}
-        >
-          <GtkButton
-            iconName="find-location-symbolic"
-            cssClasses={['flat', 'circular']}
-            tooltipText="Recenter canvas"
-            onClicked={recenter}
-          />
-          <GtkButton
-            iconName="zoom-fit-best-symbolic"
-            cssClasses={['flat', 'circular']}
-            tooltipText="Fit all content to viewport"
-            onClicked={fit}
-          />
-        </GtkBox>
+        <>
+          {edits.writing !== null && renderTextEditor && (
+            <GtkBox
+              key={`editor-${edits.writing.n}`}
+              ref={editorRef}
+              overflow={Gtk.Overflow.HIDDEN}
+              controllers={
+                <GtkEventControllerKey
+                  propagationPhase={Gtk.PropagationPhase.CAPTURE}
+                  onKeyPressed={keyval => {
+                    if (keyval !== Gdk.KEY_Escape) return false;
+                    edits.editor.finishWriting();
+                    return true;
+                  }}
+                />
+              }
+            >
+              {renderTextEditor({
+                nodeId: edits.writing.nodeId,
+                text: edits.writing.text,
+                onChangeText: edits.onChangeText,
+                fontSize: BODY_SIZE * writingScale,
+                padding: Math.round(PADDING * writingScale),
+                onHeight: edits.onHeight,
+              })}
+            </GtkBox>
+          )}
+          <GtkBox
+            key="camera"
+            orientation={Gtk.Orientation.HORIZONTAL}
+            spacing={6}
+            halign={Gtk.Align.END}
+            valign={Gtk.Align.END}
+            marginEnd={12}
+            marginBottom={12}
+          >
+            <GtkButton
+              iconName="find-location-symbolic"
+              cssClasses={['flat', 'circular']}
+              tooltipText="Recenter canvas"
+              onClicked={recenter}
+            />
+            <GtkButton
+              iconName="zoom-fit-best-symbolic"
+              cssClasses={['flat', 'circular']}
+              tooltipText="Fit all content to viewport"
+              onClicked={fit}
+            />
+          </GtkBox>
+        </>
       }
     >
       <GtkDrawingArea
@@ -423,16 +634,38 @@ export function CanvasView({
         onResize={onResized}
         hexpand
         vexpand
+        focusable
         // A drawing area is opaque to assistive technology: it is one
         // rectangle of pixels with no children to announce. Naming it, and
         // saying how big the document is, is the least it can offer.
         accessibleLabel={label ?? 'Canvas'}
-        accessibleDescription={`${model.nodes.length} nodes, ${model.edges.length} edges. Scroll to pan, ctrl and scroll to zoom.`}
+        accessibleDescription={`${model.nodes.length} nodes, ${
+          model.edges.length
+        } edges. Scroll to pan, ctrl and scroll to zoom.${
+          editable ? ' Double-click to add a card, or to write in one.' : ''
+        }`}
         controllers={
           <>
             <GtkEventControllerMotion
               onMotion={(x, y) => {
                 pointer.current = { x, y };
+                if (!editable) return;
+                const grab = edits.grabbing(x, y)?.grab ?? null;
+                const cursor = cursorFor(grab);
+                areaRef.current?.setCursorFromName(
+                  cursor === 'auto' ? 'default' : cursor,
+                );
+              }}
+            />
+            <GtkEventControllerKey
+              onKeyPressed={(keyval, _keycode, state) =>
+                onKeyPressed(keyval, state)
+              }
+            />
+            <GtkGestureClick
+              onReleased={(presses, x, y, self) => {
+                if (presses === 2) edits.onDoubleClick(x, y);
+                else if (presses === 1 && isFinger(self)) edits.onTap(x, y);
               }}
             />
             <GtkEventControllerScroll
@@ -469,10 +702,16 @@ export function CanvasView({
               }}
             />
             <GtkGestureDrag
-              onDragBegin={() => {
+              onDragBegin={(x, y, self) => {
+                areaRef.current?.grabFocus();
+                if (edits.onPress(x, y, isFinger(self))) {
+                  watchEdges();
+                  return;
+                }
                 gestureOrigin.current = camera.current;
               }}
               onDragUpdate={(offsetX, offsetY) => {
+                edits.onDrag(offsetX, offsetY);
                 const origin = gestureOrigin.current;
                 if (origin === null) return;
                 // Offsets are from the gesture's start, so they are
@@ -481,6 +720,7 @@ export function CanvasView({
                 apply(panBy(origin, offsetX, offsetY));
               }}
               onDragEnd={() => {
+                edits.onDrop();
                 gestureOrigin.current = null;
               }}
             />

@@ -17,9 +17,21 @@
 import * as cairo from '@gtkx/cairo';
 import { COLOR_PRESETS as PRESETS } from '../core/colors.js';
 import { parseCanvas } from '../core/serialization.js';
-import type { CanvasDocument, CanvasNode, CanvasEdge } from '../core/types.js';
+import {
+  connectionPoint,
+  controlPoints,
+  endAngle,
+  type Point,
+} from '../core/line-geometry.js';
+import type {
+  CanvasDocument,
+  CanvasNode,
+  CanvasEdge,
+  Rect,
+} from '../core/types.js';
+import { drawCardText } from './text.js';
 
-type Rgb = [number, number, number];
+export type Rgb = [number, number, number];
 
 /** HSL (degrees, %, %) → RGB in Cairo's 0–1 range. */
 function hslToRgb(h: number, s: number, l: number): Rgb {
@@ -82,87 +94,47 @@ function roundedRect(
   ctx.closePath();
 }
 
-/**
- * Anchor point for an edge end, with the outward normal of the side it leaves.
- *
- * The normal is what makes an edge leave a card perpendicular to the face it
- * is attached to — a `bottom` anchor must head downwards before bending.
- */
-function anchor(
-  node: CanvasNode,
-  side: string | undefined,
-): { x: number; y: number; nx: number; ny: number } {
-  switch (side) {
-    case 'top':
-      return { x: node.x + node.width / 2, y: node.y, nx: 0, ny: -1 };
-    case 'bottom':
-      return {
-        x: node.x + node.width / 2,
-        y: node.y + node.height,
-        nx: 0,
-        ny: 1,
-      };
-    case 'left':
-      return { x: node.x, y: node.y + node.height / 2, nx: -1, ny: 0 };
-    case 'right':
-      return {
-        x: node.x + node.width,
-        y: node.y + node.height / 2,
-        nx: 1,
-        ny: 0,
-      };
-    default:
-      return {
-        x: node.x + node.width / 2,
-        y: node.y + node.height / 2,
-        nx: 0,
-        ny: 0,
-      };
-  }
+/** An arrow head at `p`, pointing the way `angle` does. */
+function arrowHead(ctx: cairo.Context, p: Point, angle: number): void {
+  const size = 9;
+  ctx.newPath();
+  ctx.moveTo(p.x, p.y);
+  ctx.lineTo(
+    p.x - size * Math.cos(angle - 0.45),
+    p.y - size * Math.sin(angle - 0.45),
+  );
+  ctx.lineTo(
+    p.x - size * Math.cos(angle + 0.45),
+    p.y - size * Math.sin(angle + 0.45),
+  );
+  ctx.closePath();
+  ctx.fill();
 }
 
+/** A line between two cards, along the curve every renderer draws and a click is measured against (`line-geometry.ts`). */
 function drawEdge(
   ctx: cairo.Context,
   edge: CanvasEdge,
-  byId: Map<string, CanvasNode>,
+  byId: ReadonlyMap<string, CanvasNode>,
 ): void {
   const from = byId.get(edge.fromNode);
   const to = byId.get(edge.toNode);
   if (!from || !to) return;
 
-  const a = anchor(from, edge.fromSide);
-  const b2 = anchor(to, edge.toSide);
-  const span = Math.hypot(b2.x - a.x, b2.y - a.y);
-  const bend = Math.max(span * 0.4, 40);
-  const c1x = a.x + a.nx * bend;
-  const c1y = a.y + a.ny * bend;
-  const c2x = b2.x + b2.nx * bend;
-  const c2y = b2.y + b2.ny * bend;
-  const [r, g, b] = colorOf(edge.color);
+  const a = connectionPoint(from, edge.fromSide);
+  const b = connectionPoint(to, edge.toSide);
+  const { cp1, cp2 } = controlPoints(a, b, edge.fromSide, edge.toSide);
 
-  ctx.setSourceRgba(r, g, b, 0.8);
+  ctx.setSourceRgba(...colorOf(edge.color), 0.8);
   ctx.setLineWidth(2);
   ctx.newPath();
   ctx.moveTo(a.x, a.y);
-  ctx.curveTo(c1x, c1y, c2x, c2y, b2.x, b2.y);
+  ctx.curveTo(cp1.x, cp1.y, cp2.x, cp2.y, b.x, b.y);
   ctx.stroke();
 
-  // Arrowhead along the curve's true end tangent: the direction from the
-  // last control point into the endpoint.
-  const angle = Math.atan2(b2.y - c2y, b2.x - c2x);
-  const size = 9;
-  ctx.newPath();
-  ctx.moveTo(b2.x, b2.y);
-  ctx.lineTo(
-    b2.x - size * Math.cos(angle - 0.45),
-    b2.y - size * Math.sin(angle - 0.45),
-  );
-  ctx.lineTo(
-    b2.x - size * Math.cos(angle + 0.45),
-    b2.y - size * Math.sin(angle + 0.45),
-  );
-  ctx.closePath();
-  ctx.fill();
+  // An arrow where it goes to unless it says none, and where it comes from only if it says so.
+  if (edge.toEnd !== 'none') arrowHead(ctx, b, endAngle(b, cp2));
+  if (edge.fromEnd === 'arrow') arrowHead(ctx, a, endAngle(a, cp1));
 }
 
 function label(node: CanvasNode): string {
@@ -180,42 +152,10 @@ function label(node: CanvasNode): string {
   }
 }
 
-/**
- * Greedy wrap using Cairo's text measurement.
- *
- * The Skia renderer lays text out with a paragraph builder; this is a first
- * pass. Proper layout here means Pango, not a better loop — `textExtents`
- * measures a run, it does not shape a paragraph.
- */
-function wrap(
-  ctx: cairo.Context,
-  text: string,
-  maxWidth: number,
-  maxLines: number,
-): string[] {
-  const lines: string[] = [];
-  for (const paragraph of text.split('\n')) {
-    let line = '';
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      const candidate = line ? `${line} ${word}` : word;
-      if (ctx.textExtents(candidate).width > maxWidth && line) {
-        lines.push(line);
-        if (lines.length >= maxLines) return lines;
-        line = word;
-      } else {
-        line = candidate;
-      }
-    }
-    if (line) lines.push(line);
-    if (lines.length >= maxLines) return lines.slice(0, maxLines);
-  }
-  return lines;
-}
-
 export interface CanvasModel {
   readonly nodes: readonly CanvasNode[];
   readonly edges: readonly CanvasEdge[];
-  readonly byId: Map<string, CanvasNode>;
+  readonly byId: ReadonlyMap<string, CanvasNode>;
 }
 
 /** The camera: world → screen, as a uniform scale plus a translation. */
@@ -226,7 +166,11 @@ export interface Camera {
 }
 
 export function parseCanvasDocument(source: string): CanvasModel {
-  const doc: CanvasDocument = parseCanvas(source);
+  return canvasModel(parseCanvas(source));
+}
+
+/** A canvas as it's drawn. */
+export function canvasModel(doc: CanvasDocument): CanvasModel {
   // Both are optional in the JSON Canvas spec, and the library models that
   // faithfully rather than defaulting them — so normalise once, here.
   const nodes = doc.nodes ?? [];
@@ -338,6 +282,8 @@ export function drawCanvas(
   height: number,
   camera: Camera,
   scheme: 'light' | 'dark' = 'light',
+  /** The card whose text an editor over it shows instead. */
+  writing: string | null = null,
 ): void {
   const dark = scheme === 'dark';
   ctx.setSourceRgba(
@@ -379,7 +325,6 @@ export function drawCanvas(
 
   for (const edge of model.edges) drawEdge(ctx, edge, model.byId);
 
-  ctx.setFontSize(14);
   for (const node of rest) {
     const [fr, fg, fb] = fillOf(node.color, dark);
     const [sr, sg, sb] = colorOf(node.color);
@@ -393,23 +338,42 @@ export function drawCanvas(
     ctx.stroke();
 
     const text = label(node);
-    if (!text) continue;
-    const padding = 12;
-    const lineHeight = 19;
-    ctx.setSourceRgba(
-      ...(dark ? ([0.9, 0.9, 0.91] as Rgb) : ([0.11, 0.11, 0.12] as Rgb)),
-      1,
-    );
-    const maxLines = Math.max(
-      1,
-      Math.floor((node.height - padding) / lineHeight),
-    );
-    wrap(ctx, text, node.width - padding * 2, maxLines).forEach((line, i) => {
-      ctx.moveTo(node.x + padding, node.y + padding + 12 + i * lineHeight);
-      ctx.showText(line);
-    });
+    if (text && node.id !== writing)
+      drawCardText(ctx, text, node, node.type === 'text', scheme);
   }
 
+  ctx.restore();
+}
+
+/** A selected card's outline, and the squares at its corners that resize it: the same size however far in the canvas is. */
+export function drawSelection(
+  ctx: cairo.Context,
+  card: Rect,
+  camera: Camera,
+  accent: Rgb,
+  handles: boolean,
+): void {
+  const x = card.x * camera.scale + camera.tx;
+  const y = card.y * camera.scale + camera.ty;
+  const width = card.width * camera.scale;
+  const height = card.height * camera.scale;
+  ctx.save();
+  roundedRect(ctx, x - 2, y - 2, width + 4, height + 4, 8 * camera.scale + 2);
+  ctx.setSourceRgba(...accent, 1);
+  ctx.setLineWidth(2);
+  ctx.stroke();
+  if (handles) {
+    for (const cx of [x - 2, x + width + 2]) {
+      for (const cy of [y - 2, y + height + 2]) {
+        ctx.newPath();
+        ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+        ctx.setSourceRgba(1, 1, 1, 1);
+        ctx.fillPreserve();
+        ctx.setSourceRgba(...accent, 1);
+        ctx.stroke();
+      }
+    }
+  }
   ctx.restore();
 }
 
