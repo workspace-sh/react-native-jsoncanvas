@@ -21,7 +21,12 @@ export {
   type Camera,
   type CanvasModel,
 } from './render.js';
-export { textCardHeight } from './text.js';
+export {
+  cardTextMeasures,
+  textCardHeight,
+  type CardTextMeasures,
+  type TextMeasure,
+} from './text.js';
 export type {
   CanvasEditingState,
   CanvasEditor,
