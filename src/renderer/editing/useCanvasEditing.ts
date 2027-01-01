@@ -2,7 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Platform} from 'react-native';
 import {Gesture} from 'react-native-gesture-handler';
 import {useFrameCallback, useSharedValue, withTiming, type SharedValue} from 'react-native-reanimated';
-import {scheduleOnRN} from 'react-native-worklets';
+import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
 import {
   addCard,
   addTextCard,
@@ -153,11 +153,24 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   useEffect(() => {
     grabbable.value = canGrab;
   }, [canGrab, grabbable]);
-  /** A finger has the card: the document's place for it waits. */
+  /** A finger has the card. */
   const holding = useRef(false);
+  /**
+   * How many times a card was lifted and a line drawn, and the last lift whose
+   * end was heard of here. A finger can have the card again before that: what
+   * comes of the time before is then no longer about what's on screen.
+   */
+  const lifts = useSharedValue(0);
+  const lines = useSharedValue(0);
+  const settled = useRef(0);
+  /** The document's place for the card, unless it has been lifted since lift `lift`. */
+  const place = useCallback((to: Rect, lift: number) => {
+    'worklet';
+    if (lifts.value === lift) setFrameValues({x, y, width, height}, to);
+  }, [lifts, x, y, width, height]);
   useEffect(() => {
-    if (selected && !holding.current) setFrameValues(lifting.frame, selected);
-  }, [selected, lifting]);
+    if (selected) scheduleOnUI(place, {x: selected.x, y: selected.y, width: selected.width, height: selected.height}, settled.current);
+  }, [selected, place]);
   // The canvas can stop being editable, or be another one, with a card selected.
   const {opened} = doc;
   useEffect(() => {
@@ -537,7 +550,16 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     target.value = id !== null && hit ? {x: hit.x, y: hit.y, width: hit.width, height: hit.height} : null;
     if (id !== null) feedback.current?.('align');
   }, [current, camera, target]);
-  const onLineDrop = useCallback((from: EdgeSide, at: Point) => {
+  /** What came of a line: drawn here until the recording has it; no line made, gone at once. */
+  const endLine = useCallback((which: number, revision: number | null) => {
+    'worklet';
+    if (lines.value !== which) return;
+    lineUntil.value = revision ?? -1;
+    if (revision !== null) return;
+    side.value = null;
+    target.value = null;
+  }, [lines, lineUntil, side, target]);
+  const onLineDrop = useCallback((from: EdgeSide, at: Point, which: number) => {
     onLineOver(at.x, at.y);
     holding.current = false;
     edges.current?.setActive(false);
@@ -553,13 +575,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     } else if (card && asksForCard(card, from, at, LEAST_LINE / camera.scale.value)) {
       revision = addJoined(card.id, from, (_, c) => newCardAt(c, from, at));
     }
-    // Drawn here until the recording has it; no line made, gone at once.
-    lineUntil.value = revision ?? -1;
-    if (revision === null) {
-      side.value = null;
-      target.value = null;
-    }
-  }, [current, camera, change, addJoined, onLineOver, lineUntil, side, target]);
+    scheduleOnUI(endLine, which, revision);
+  }, [current, camera, change, addJoined, onLineOver, endLine]);
   const onResize = useCallback((handle: ResizeHandle, dx: number, dy: number) => {
     const node = selectedRef.current !== null ? current()?.getNode(selectedRef.current) : undefined;
     if (!node || !holding.current) return;
@@ -567,7 +584,13 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     resizing.current = to;
     resizeTo.current?.(to);
   }, [current]);
-  const onDrop = useCallback((moved: Rect | null) => {
+  /** What came of a lift: lifted until the recording has it; nothing changed, back in its place at once. */
+  const endLift = useCallback((lift: number, revision: number | null) => {
+    'worklet';
+    if (lifts.value === lift) until.value = revision ?? -1;
+  }, [lifts, until]);
+  const onDrop = useCallback((moved: Rect | null, lift: number) => {
+    settled.current = lift;
     holding.current = false;
     edges.current?.setActive(false);
     const id = selectedRef.current;
@@ -576,13 +599,12 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const revision = node && to
       ? change(state => (moved ? moveBy(state, node.id, moved.x - node.x, moved.y - node.y) : setFrame(state, node.id, to)))
       : null;
-    // Lifted until the recording has it; nothing changed, back in its place at once.
-    until.value = revision ?? -1;
+    scheduleOnUI(endLift, lift, revision);
     if (revision === null && node) {
       resizeTo.current?.(node);
-      setFrameValues(lifting.frame, node);
+      scheduleOnUI(place, {x: node.x, y: node.y, width: node.width, height: node.height}, lift);
     }
-  }, [current, change, until, lifting]);
+  }, [current, change, endLift, place]);
 
   const follow = useCallback(() => {
     'worklet';
@@ -639,10 +661,12 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
           if (isSide(what)) {
             target.value = null;
             tip.value = {x: (down.value.x - camera.translateX.value) / camera.scale.value, y: (down.value.y - camera.translateY.value) / camera.scale.value};
+            lines.value += 1;
             lineFrom.value = frameOf(lifting.frame);
             side.value = what;
             lineUntil.value = Infinity;
           } else {
+            lifts.value += 1;
             until.value = Infinity;
             held.value = Platform.OS === 'macos' ? 1 : withTiming(1, {duration: 150});
           }
@@ -666,14 +690,14 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
           grabbed.value = null;
           guides.value = [];
           if (isSide(what)) {
-            scheduleOnRN(onLineDrop, what, tip.value);
+            scheduleOnRN(onLineDrop, what, tip.value, lines.value);
             return;
           }
           held.value = Platform.OS === 'macos' ? 0 : withTiming(0, {duration: 150});
           // Taken over by the system too (a call, a swipe): what the finger did still counts.
-          scheduleOnRN(onDrop, what === 'move' ? frameOf(lifting.frame) : null);
+          scheduleOnRN(onDrop, what === 'move' ? frameOf(lifting.frame) : null, lifts.value);
         }),
-    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, until, held, lifting, near, guides, side, lineFrom, tip, target, lineUntil, follow, onGrab, onDrop, onLineDrop],
+    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, until, held, lifting, lifts, lines, near, guides, side, lineFrom, tip, target, lineUntil, follow, onGrab, onDrop, onLineDrop],
   );
 
   // A card held at the edge of the screen: the canvas moves along under it.
