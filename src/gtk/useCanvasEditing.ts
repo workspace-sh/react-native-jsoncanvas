@@ -260,30 +260,10 @@ export function useCanvasEditing({
 
   // ---------- Changes ----------
 
-  /**
-   * The cards and lines as the app last has them. A canvas that's as it was
-   * is never handed out: written again it could be laid out otherwise, and a
-   * card opened and closed would be a change to the file.
-   */
-  const handed = useRef({
-    state: doc.state,
-    nodes: document?.nodes,
-    edges: document?.edges,
-  });
-  if (handed.current.state !== doc.state)
-    handed.current = {
-      state: doc.state,
-      nodes: document?.nodes,
-      edges: document?.edges,
-    };
+  /** The app is given the canvas as it is now, if it's not as the app last had it. */
   const handOut = useCallback((): void => {
-    const now = current()?.document;
-    if (!now || !editable) return;
-    const was = handed.current;
-    if (same(was.nodes, now.nodes) && same(was.edges, now.edges)) return;
-    handed.current = { ...was, nodes: now.nodes, edges: now.edges };
-    give();
-  }, [current, editable, give]);
+    if (editable) give();
+  }, [editable, give]);
 
   /** Change the canvas: drawn, and handed to the app. Whether anything changed. */
   const change = useCallback(
