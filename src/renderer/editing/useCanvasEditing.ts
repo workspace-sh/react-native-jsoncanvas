@@ -13,8 +13,10 @@ import {
   asksForCard,
   connectToNew,
   duplicate,
+  endWritten,
   freePlace,
   inLine,
+  keepWritten,
   lineAt,
   moveBy,
   nameGroup,
@@ -26,7 +28,8 @@ import {
   resizedBy,
   sendToBack,
   setFrame,
-  writeText,
+  takeShown,
+  writingStep,
   type CanvasEdge,
   type CanvasNode,
   type CanvasState,
@@ -36,6 +39,7 @@ import {
   type Rect,
   type ResizeHandle,
   type TextNode,
+  type Written,
 } from '../../core';
 import {textCardHeight} from '../textCardHeight';
 import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from './hits';
@@ -72,19 +76,17 @@ export interface Writing {
   shown: boolean;
 }
 
-interface Session {
-  nodeId: string;
-  card: TextNode;
-  text: string;
-  /** The card's text in the document when this was last written there: anything else there since is another device's. */
-  base: string;
-  isNew: boolean;
+interface Session extends Written {
   back: {tx: number; ty: number; s: number};
   /** Where the camera went for it. */
   at: {tx: number; ty: number; s: number};
   timer: ReturnType<typeof setTimeout> | null;
   /** Ended: the version of the document that has it, waited for before the editor goes. */
   endedAt: number | null;
+  /** The last version drawn since it ended. */
+  drawn: number;
+  /** Ended, and the editor hasn't said yet what it shows: it's waited for too. */
+  asked: boolean;
 }
 
 interface Options {
@@ -118,8 +120,6 @@ interface Options {
   /** The canvas was pressed: the keyboard is its from here. */
   onPressed?: () => void;
 }
-
-const stepOf = (nodeId: string): string => `write ${nodeId}`;
 
 /** Selecting, moving, resizing and writing cards, and the gestures for it. Everything it changes goes through `doc`. */
 export function useCanvasEditing({editable, doc, camera, viewport, minScale, insets, animateCamera, cameraMoved, onEditingChange, onFeedback, mouse, doubleClickMs, leftInset, placeKept, onNodeOpen, onPressed}: Options) {
@@ -250,23 +250,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (!s || !state) return;
     if (s.timer) clearTimeout(s.timer);
     s.timer = null;
-    if (s.text === s.base) return;
-    const there = state.getNode(s.nodeId);
-    const needed = textCardHeight(s.text, s.card.width);
-    if (there?.type === 'text' && there.text === s.base) {
-      writeText(state, s.nodeId, s.text, needed, stepOf(s.nodeId));
-    } else if (!there) {
-      // Deleted on another device while it was written in: what's written stays.
-      state.transact(() => state.addNode({...s.card, text: s.text, height: Math.max(s.card.height, needed)}), stepOf(s.nodeId));
-    } else {
-      // Changed on another device while it was written in: both are kept, this one beside it.
-      const size = {width: s.card.width, height: Math.max(NEW_TEXT_CARD.height, needed)};
-      const place = freePlace(state, {x: s.card.x + size.width / 2, y: there.y + there.height + 20 + size.height / 2}, size);
-      s.nodeId = addTextCard(state, place, s.text, stepOf);
-    }
-    s.base = s.text;
-    const now = state.getNode(s.nodeId);
-    if (now?.type === 'text') s.card = now;
+    keepWritten(state, s, textCardHeight);
   }, [current]);
 
   // Another canvas is about to take this one's place: what's being written belongs to this one.
@@ -276,10 +260,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (!s) return false;
     const state = current();
     if (s.endedAt === null && state) {
-      if (s.isNew && s.text.trim() === '') {
-        if (s.timer) clearTimeout(s.timer);
-        if (!state.forget(stepOf(s.nodeId))) state.removeNode(s.nodeId);
-      } else keepText();
+      if (s.timer) clearTimeout(s.timer);
+      endWritten(state, s, textCardHeight);
     }
     session.current = null;
     return true;
@@ -295,7 +277,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
       ? deskWritingCamera(node, back, {width: v.width, top: i.top, bottom: v.height - i.bottom, left: leftInset()}, minScale)
       // The keyboard is about half of a phone upright; the editor keeps to what it leaves.
       : writingCamera(node, {width: v.width, top: i.top, bottom: v.height * 0.55});
-    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, at: to, timer: null, endedAt: null};
+    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, at: to, timer: null, endedAt: null, drawn: -1, asked: false};
     const there = to.tx === back.tx && to.ty === back.ty && to.s === back.s;
     setWriting({nodeId, text: node.text, card: node, at: to, back, shown: there});
     cameraMoved();
@@ -316,25 +298,15 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     }, HAND_OUT_MS);
   }, [keepText, handOut]);
 
-  const finishWriting = useCallback(() => {
-    const s = session.current;
-    if (!s || s.endedAt !== null) return;
-    keepText();
-    const state = current();
-    if (state && s.isNew && s.text.trim() === '') {
-      if (!state.forget(stepOf(s.nodeId))) state.removeNode(s.nodeId);
-      setSelectedId(null);
-    } else {
-      setSelectedId(s.nodeId);
-    }
-    s.endedAt = draw();
-    handOut();
-  }, [current, keepText, draw, handOut, setSelectedId]);
+  const canvas = useRef(opened);
+  canvas.current = opened;
+  /** What the editor shows, when the host's can say: see `CanvasTextEditorProps.reader`. */
+  const reader = useRef<(() => Promise<string | null>) | null>(null);
 
-  /** The recording drawn is of this version: an editor that has ended goes, now what it wrote is drawn under it. */
-  const onDrawn = useCallback((revision: number) => {
+  /** An editor that has ended goes, once what it wrote is drawn under it and it has said what it shows. */
+  const letGo = useCallback(() => {
     const s = session.current;
-    if (!s || s.endedAt === null || revision < s.endedAt) return;
+    if (!s || s.endedAt === null || s.asked || s.drawn < s.endedAt) return;
     session.current = null;
     setWriting(null);
     // With a mouse the canvas can be moved while a card is written in, and most often didn't have to move for it.
@@ -347,6 +319,48 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const {tx, ty, s: scale} = (card && revealed(card, s.back)) ?? s.back;
     animateCamera(tx, ty, scale);
   }, [current, revealed, animateCamera, mouse, camera, placeKept]);
+
+  /** The recording drawn is of this version. */
+  const onDrawn = useCallback((revision: number) => {
+    const s = session.current;
+    if (!s || s.endedAt === null) return;
+    s.drawn = revision;
+    letGo();
+  }, [letGo]);
+
+  const finishWriting = useCallback(() => {
+    const s = session.current;
+    if (!s) return;
+    if (s.endedAt !== null) {
+      // Asked to finish again: the editor isn't waited for any longer. What it says is still taken when it comes.
+      s.asked = false;
+      letGo();
+      return;
+    }
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = null;
+    const state = current();
+    setSelectedId(state && !endWritten(state, s, textCardHeight) ? null : s.nodeId);
+    const shown = reader.current?.();
+    const ended = canvas.current;
+    s.asked = shown !== undefined;
+    s.endedAt = draw();
+    handOut();
+    const answered = (text: string | null) => {
+      // Another canvas can be here by now. This one changed on another device meanwhile is still this one.
+      const now = canvas.current === ended ? current() : null;
+      if (now && takeShown(now, s, text, textCardHeight)) {
+        const revision = draw();
+        // What's selected stays: with a mouse the press that ended this can have selected something else.
+        if (session.current === s) s.endedAt = revision;
+        handOut();
+      }
+      if (session.current !== s) return;
+      s.asked = false;
+      letGo();
+    };
+    shown?.then(answered, () => answered(null));
+  }, [current, draw, handOut, setSelectedId, letGo]);
 
   // What's typed isn't lost with the canvas: the host is given it as this goes.
   const finishing = useRef(finishWriting);
@@ -377,7 +391,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
       frame.x -= 24;
       frame.y -= NEW_TEXT_CARD.height / 2;
     }
-    const id = addTextCard(state, frame, '', stepOf);
+    const id = addTextCard(state, frame, '', writingStep);
     draw();
     feedback.current?.('add');
     beginWriting(id, true);
@@ -388,7 +402,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const state = current();
     const from = state?.getNode(fromId);
     if (!state || !from || !editable || session.current) return null;
-    const id = connectToNew(state, fromId, fromSide, placeOf(state, from), stepOf);
+    const id = connectToNew(state, fromId, fromSide, placeOf(state, from), writingStep);
     if (id === null) return null;
     const revision = draw();
     feedback.current?.('add');
@@ -894,6 +908,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     line: editable ? line : null,
     writing,
     onChangeText,
+    reader,
     onDrawn,
     onLongPress,
     finishAt,

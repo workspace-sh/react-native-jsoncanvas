@@ -16,7 +16,7 @@ const READABLE = Platform.OS === 'macos' ? 11 : 15;
  * and as coloured as it is, growing with the text down to the keyboard. A tap
  * beside it is done writing.
  */
-export function TextEditorLayer({writing, camera, viewport, insets, colorScheme, renderEditor, onChangeText, onFinish}: {
+export function TextEditorLayer({writing, camera, viewport, insets, colorScheme, renderEditor, onChangeText, reader, onFinish}: {
   writing: Writing;
   camera: {translateX: SharedValue<number>; translateY: SharedValue<number>; scale: SharedValue<number>};
   viewport: {width: number; height: number};
@@ -24,6 +24,7 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   colorScheme: ColorScheme;
   renderEditor?: (editor: CanvasTextEditorProps) => React.ReactNode;
   onChangeText: (text: string) => void;
+  reader: CanvasTextEditorProps['reader'];
   onFinish: (x: number, y: number) => void;
 }) {
   const {card, shown, at} = writing;
@@ -45,7 +46,7 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   }), [card.x, card.y]);
 
   const onHeight = useCallback((h: number) => setWritten(Math.ceil(h)), []);
-  const editor: CanvasTextEditorProps = {nodeId: writing.nodeId, text: writing.text, onChangeText, fontSize, padding, maxHeight, onHeight, shown};
+  const editor: CanvasTextEditorProps = {nodeId: writing.nodeId, text: writing.text, onChangeText, reader, fontSize, padding, maxHeight, onHeight, shown};
 
   return (
     <>

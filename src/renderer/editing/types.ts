@@ -111,6 +111,13 @@ export interface CanvasTextEditorProps {
   /** The card's text when the writing began: the editor keeps its own from there. */
   text: string;
   onChangeText: (text: string) => void;
+  /**
+   * For an editor that can say what it shows, read from itself rather than from what it last told: it puts a
+   * function here that answers with that, or null when it can't. It's asked as the writing ends, and stays until
+   * it has answered: where that isn't what `onChangeText` was given, it's what goes into the card. Without one,
+   * `onChangeText` is all there is. An editor that goes with its canvas can't be asked.
+   */
+  reader: React.RefObject<(() => Promise<string | null>) | null>;
   /** The size of the card's body text on screen, in points. */
   fontSize: number;
   /** It's in its place and seen: false while the canvas moves to it. */
