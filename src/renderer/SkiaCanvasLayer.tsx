@@ -18,6 +18,7 @@ import {SkiaGroupLabelRenderer} from './nodes/SkiaGroupLabelRenderer';
 import type {ColorScheme} from './theme';
 import {useCanvasPicture} from './useCanvasPicture';
 import type {ImageNames} from './utils/fileNodeLabel';
+import type {RemoteImages} from './utils/remoteImages';
 import {devFlags} from './devFlags';
 import {LiftedCard, LiftedLine, SelectionOutline, type LiftedDrawing} from './editing/LiftedCard';
 import {setFrameValues, type Lifting} from './editing/types';
@@ -75,6 +76,8 @@ interface SkiaCanvasLayerProps {
   hoveredFileNodeId?: string | null;
   /** Whether image names show in their cards or only when revealed (CanvasView's `imageNames`). */
   imageNames?: ImageNames;
+  /** Pictures on the web: which may be loaded (CanvasView's `remoteImages`). */
+  remoteImages?: RemoteImages;
   /** Which version of the document `pictureNodes` is, in a canvas that can be edited. */
   revision?: number;
   /** The selected card, if there is one: outlined, and lifted out of the recorded canvas while it's dragged. */
@@ -119,6 +122,7 @@ export function SkiaCanvasLayer({
   basePath,
   hoveredFileNodeId = null,
   imageNames = 'onReveal',
+  remoteImages,
   revision = 0,
   selection = null,
   onDrawn,
@@ -139,7 +143,7 @@ export function SkiaCanvasLayer({
   const selectedIds = selection?.ids;
   const lifted = useMemo(() => (selectedIds && selectedIds.length > 0 ? new Set(selectedIds) : null), [selectedIds]);
   const {pictures: picture, rest, recordNodes} = useCanvasPicture(
-    {allNodes: enrichedPictureNodes as CanvasNode[], edges: pictureEdges, nodeMap: nodes, colorScheme, basePath, imageNames, revision},
+    {allNodes: enrichedPictureNodes as CanvasNode[], edges: pictureEdges, nodeMap: nodes, colorScheme, basePath, imageNames, remoteImages, revision},
     lifted,
   );
   const drawnRevision = picture?.revision;
@@ -267,7 +271,7 @@ export function SkiaCanvasLayer({
         ))}
         {/* Layer 2: group background images */}
         {groupNodes.map(node => (
-          <SkiaGroupBackgroundRenderer key={`bg-${node.id}`} node={node} />
+          <SkiaGroupBackgroundRenderer key={`bg-${node.id}`} node={node} basePath={basePath} remoteImages={remoteImages} />
         ))}
         {/* Layer 3: edges */}
         {resolvedEdges.map(({edge, fromNode, toNode}) => (
@@ -330,6 +334,7 @@ export function SkiaCanvasLayer({
               offsetX={0}
               offsetY={0}
               imageNames={imageNames}
+              remoteImages={remoteImages}
             />
           </Uncovered>
         ))}
@@ -341,6 +346,7 @@ export function SkiaCanvasLayer({
               offsetY={0}
               basePath={basePath}
               imageNames={imageNames}
+              remoteImages={remoteImages}
             />
           </Uncovered>
         ))}
@@ -369,6 +375,7 @@ export function SkiaCanvasLayer({
               offsetY={0}
               basePath={basePath}
               imageNames={imageNames}
+              remoteImages={remoteImages}
             />
           </Uncovered>
         ))}
@@ -379,7 +386,7 @@ export function SkiaCanvasLayer({
         {selection && lift.svgs.length > 0 && lift.lead && (
           <Moved from={lift.lead} lifting={selection.lifting}>
             {lift.svgs.map(node => (
-              <SkiaImageRenderer key={`img-${node.id}`} node={node} offsetX={0} offsetY={0} basePath={basePath} imageNames={imageNames} />
+              <SkiaImageRenderer key={`img-${node.id}`} node={node} offsetX={0} offsetY={0} basePath={basePath} imageNames={imageNames} remoteImages={remoteImages} />
             ))}
           </Moved>
         )}

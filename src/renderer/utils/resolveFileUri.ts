@@ -21,11 +21,7 @@ export function resolveFileUri(file: string, basePath?: string): string | null {
   if (!file) return null;
   // Already a formed URI — pass through. We deliberately don't re-encode
   // because `encodeURI` would double-encode any existing `%xx` sequences.
-  if (
-    file.startsWith('http://') ||
-    file.startsWith('https://') ||
-    file.startsWith('file://')
-  ) {
+  if (/^(https?|file):\/\//i.test(file)) {
     return file;
   }
   // Path-to-URI construction encodes the path so spaces and non-ASCII

@@ -8,6 +8,7 @@ import {GROUP_LABEL} from './metrics';
 import {SkiaImageRenderer} from './nodes/SkiaImageRenderer';
 import {loadNodeImages, recordNodesPicture} from './useCanvasPicture';
 import type {ImageNames} from './utils/fileNodeLabel';
+import type {RemoteImages} from './utils/remoteImages';
 
 const SVG_RE = /\.svg$/i;
 
@@ -26,6 +27,8 @@ export interface CanvasNodePreviewProps {
   maxHeight: number;
   /** Whether an image's name is drawn in its card, as on the canvas. */
   imageNames?: ImageNames;
+  /** The canvas's own: a picture on the web that waits there waits here too. */
+  remoteImages?: RemoteImages;
   /** The preview's images have loaded and it's drawn: when a host can show it. */
   onReady?: () => void;
 }
@@ -62,7 +65,7 @@ export function canvasNodePreviewSize(nodes: CanvasNode[], maxWidth: number, max
  * menu on iOS). The library draws the card; where it goes and what the
  * menu offers are the host's.
  */
-export function CanvasNodePreview({nodes, edges = [], basePath, maxWidth, maxHeight, imageNames = 'onReveal', onReady}: CanvasNodePreviewProps) {
+export function CanvasNodePreview({nodes, edges = [], basePath, maxWidth, maxHeight, imageNames = 'onReveal', remoteImages, onReady}: CanvasNodePreviewProps) {
   const colorScheme = resolveScheme(useColorScheme());
   const [picture, setPicture] = useState<SkPicture | null>(null);
   const bounds = useMemo(() => previewBounds(nodes), [nodes]);
@@ -74,14 +77,14 @@ export function CanvasNodePreview({nodes, edges = [], basePath, maxWidth, maxHei
 
   useEffect(() => {
     let cancelled = false;
-    loadNodeImages(nodes, basePath).then(images => {
+    loadNodeImages(nodes, basePath, remoteImages).then(images => {
       if (cancelled) return;
-      setPicture(recordNodesPicture(nodes, edges, colorScheme, basePath, imageNames, images));
+      setPicture(recordNodesPicture(nodes, edges, colorScheme, basePath, imageNames, remoteImages, images));
     });
     return () => {
       cancelled = true;
     };
-  }, [nodes, edges, basePath, colorScheme, imageNames]);
+  }, [nodes, edges, basePath, colorScheme, imageNames, remoteImages]);
 
   useEffect(() => {
     if (!picture) return;
@@ -96,7 +99,7 @@ export function CanvasNodePreview({nodes, edges = [], basePath, maxWidth, maxHei
       <Group transform={[{scale: size.scale}, {translateX: -bounds.x}, {translateY: -bounds.y}]}>
         {picture && <Picture picture={picture} />}
         {svgNodes.map(node => (
-          <SkiaImageRenderer key={node.id} node={node} offsetX={0} offsetY={0} basePath={basePath} imageNames={imageNames} />
+          <SkiaImageRenderer key={node.id} node={node} offsetX={0} offsetY={0} basePath={basePath} imageNames={imageNames} remoteImages={remoteImages} />
         ))}
       </Group>
     </Canvas>
