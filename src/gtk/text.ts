@@ -39,8 +39,8 @@ function span(text: string, style: SegmentStyle, colors: TextColors): string {
     style.color === 'muted'
       ? colors.muted
       : style.color === 'link'
-        ? colors.link
-        : colors.text;
+      ? colors.link
+      : colors.text;
   const attributes = [
     `size="${units(style.fontSize)}"`,
     `line_height="${units(style.lineHeight)}"`,
@@ -76,7 +76,9 @@ function textContext(): Pango.Context {
     context.setRoundGlyphPositions(false);
     // The system's own font, as the rest of the window has.
     const name = Gtk.Settings.getDefault()?.gtkFontName;
-    const family = name ? Pango.FontDescription.fromString(name).getFamily() : null;
+    const family = name
+      ? Pango.FontDescription.fromString(name).getFamily()
+      : null;
     const font = Pango.FontDescription.new();
     font.setFamily(family ?? 'sans-serif');
     // A line with nothing on it is as high as one of body text.
@@ -131,4 +133,49 @@ export function textCardHeight(text: string, width: number): number {
   if (text.trim() === '') return PADDING * 2;
   const [, height] = layOut(text, width, true, TEXT_COLORS.light).getSize();
   return Math.ceil(height / Pango.SCALE) + PADDING * 2;
+}
+
+/** A size in the canvas's units, and its line's height as a part of the font's own, which is how GTK's text takes it. */
+export interface TextMeasure {
+  size: number;
+  lineHeight: number;
+}
+
+/** What a card's text is drawn with, for an editor to write it in the same. */
+export interface CardTextMeasures {
+  body: TextMeasure;
+  /** From the largest heading to the smallest. */
+  headings: readonly TextMeasure[];
+  code: TextMeasure;
+  /** Between a heading and the text before and after it. */
+  blankLine: number;
+  /** From a list item's marker to its text. */
+  listIndent: number;
+}
+
+/** Asked of the same styles the cards are drawn with. */
+export function cardTextMeasures(): CardTextMeasures {
+  const layout = Pango.Layout.new(textContext());
+  const measured = (markdown: string): TextMeasure => {
+    const { style } = parseToSegments(markdown)[0];
+    const face = style.fontFamily !== undefined ? ' face="monospace"' : '';
+    layout.setMarkup(
+      `<span size="${units(style.fontSize)}"${face}>x</span>`,
+      -1,
+    );
+    const [, own] = layout.getSize();
+    return { size: style.fontSize, lineHeight: units(style.lineHeight) / own };
+  };
+  const body = measured('a');
+  const headings = [1, 2, 3, 4, 5, 6].map(d => measured(`${'#'.repeat(d)} a`));
+  const code = measured('```\na\n```');
+  layout.setMarkup(`<span size="${units(BODY.fontSize)}">\u2022 </span>`, -1);
+  const [, marker] = layout.getExtents();
+  return {
+    body,
+    headings,
+    code,
+    blankLine: BODY.lineHeight,
+    listIndent: marker.width / Pango.SCALE,
+  };
 }
