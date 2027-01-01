@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {createCanvasState, keepUnchanged, parseCanvas, sameDocument, serializeCanvas, type CanvasDocument, type CanvasState} from '../../core';
+import {createCanvasState, keepUnchanged, parseCanvas, sameDocument, serializeCanvas, type CanvasDocument, type CanvasState} from './index';
 
 /** How many of its own versions a canvas remembers having handed out: more than a host saves behind. */
 const REMEMBERED = 50;

@@ -1,5 +1,5 @@
 import {NODE} from './metrics';
-import {parseToSegments} from './markdown';
+import {parseToSegments} from '../core/markdown';
 import {buildParagraph, getParagraphColours} from './paragraphBuilder';
 
 /** How high a card of this width has to be to show all of `text`, as the canvas draws it. */
