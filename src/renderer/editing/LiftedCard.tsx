@@ -4,7 +4,7 @@ import {useDerivedValue, type SharedValue} from 'react-native-reanimated';
 import type {CanvasEdge, CanvasNode, Rect} from '../../core';
 import {edgePaths} from '../../core/line-geometry';
 import {resolveEdgeColor} from '../theme';
-import {DOT_AWAY} from './hits';
+import {DOT_AWAY} from '../../core/hits';
 import {frameOf, type Drawing, type FrameValues} from './types';
 
 /** The lifted card's drawing, and where it was drawn: it's moved by the difference to where the card is now. */

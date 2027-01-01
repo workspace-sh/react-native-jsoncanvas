@@ -4,7 +4,7 @@ import {canvasFont} from '../fonts';
 import type {TextNode} from '../../core';
 import type {EnrichedTextNode} from '../extensions/cssclasses';
 import {hasCallouts, parseCallouts, getLabels} from '../extensions/callouts';
-import {toPlainText} from '../markdown';
+import {toPlainText} from '../../core/markdown';
 import {getMutedTextColor, getTextColor, type ColorScheme} from '../theme';
 import {ZONE} from '../metrics';
 import {H4, SYSTEM_FONT} from '../typography';

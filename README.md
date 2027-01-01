@@ -65,6 +65,7 @@ the library ships every gesture it supports as a default.
 | Double-tap to zoom-to-node    | ✓   | ✓       | ✓ (trackpad two-finger double-tap, a.k.a. Smart Zoom) | — |
 | Inertial fling                | ✓   | ✓       | — (macOS pan is direct, no inertia) | — |
 | Long-press a card             | ✓ (`onNodeLongPress`) | ✓ (`onNodeLongPress`) | — (right-click: `onNodeContextMenu`) | — |
+| Tap a card while only reading | ✓ (`onNodePress`) | ✓ (`onNodePress`) | ✓ (click: `onNodePress`) | — |
 
 ### iOS / Android (Expo or bare RN)
 
