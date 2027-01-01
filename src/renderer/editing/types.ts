@@ -72,10 +72,10 @@ export interface CanvasEditingState {
 
 /** What a host's controls can do to a canvas (`onReady`'s `editor`). On the selected card, or the one named. All do nothing in a canvas that isn't `editable`. */
 export interface CanvasEditor {
-  /** A new text card in the middle of what's on screen, ready to type in. */
-  addTextCard: () => void;
-  /** A new card of any kind where there's room in the middle of what's on screen, selected; `size` when it's known (a picture's shape). */
-  add: (card: NewCard, size?: {width: number; height: number}) => void;
+  /** A new text card in the middle of what's on screen, or at a point in the view, ready to type in. */
+  addTextCard: (at?: Point) => void;
+  /** A new card of any kind where there's room in the middle of what's on screen, or from a point in the view, selected; `size` when it's known (a picture's shape). */
+  add: (card: NewCard, size?: {width: number; height: number}, at?: Point) => void;
   /** Make a card another kind, in its place and with its lines. A group stays one. */
   change: (nodeId: string, to: Exclude<NewCard, {type: 'group'}>) => void;
   /** Name a group; an empty name takes its label away. */
@@ -95,6 +95,9 @@ export interface CanvasEditor {
   /** Take away the selected card or line, or the one named. */
   remove: (id?: string) => void;
   select: (nodeId: string | null) => void;
+  selectLine: (edgeId: string) => void;
+  /** Move the selected card by so much, in the canvas's units: as the arrow keys do. */
+  nudge: (dx: number, dy: number) => void;
   undo: () => void;
   redo: () => void;
 }

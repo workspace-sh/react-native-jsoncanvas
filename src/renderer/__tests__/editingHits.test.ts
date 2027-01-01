@@ -1,5 +1,5 @@
 import {createCanvasState} from '../../core';
-import {edgeScroll, grabAt, heldAt, revealCamera, selectableAt, writingCamera} from '../editing/hits';
+import {cursorFor, deskWritingCamera, edgeScroll, grabAt, heldAt, pressedAt, pressMap, revealCamera, selectableAt, writingCamera} from '../editing/hits';
 
 const text = (id: string, x: number, y: number) => ({id, type: 'text' as const, x, y, width: 100, height: 60, text: id});
 
@@ -147,5 +147,58 @@ describe('writingCamera', () => {
     expect(s).toBe(0.5);
     expect(tx).toBe(12);
     expect(ty).toBe(112);
+  });
+});
+
+describe('pressedAt', () => {
+  const nodes = [
+    {id: 'outer', type: 'group' as const, x: 0, y: 0, width: 600, height: 400, label: 'Plans'},
+    text('under', 150, 130),
+    {id: 'inner', type: 'group' as const, x: 300, y: 100, width: 200, height: 200},
+    {...text('over', 100, 100), width: 120, height: 80},
+    {id: 'site', type: 'link' as const, x: 560, y: 360, width: 100, height: 80, url: 'https://example.com'},
+  ];
+  const state = createCanvasState({nodes, edges: []});
+  const map = pressMap(nodes);
+
+  it.each([0.2, 1, 3])('finds what a tap finds, everywhere, at a zoom of %s', scale => {
+    const found = new Set<string | null>();
+    for (let x = -60.5; x <= 720; x += 7) {
+      for (let y = -60.5; y <= 500; y += 7) {
+        const at = pressedAt(map, x, y, scale);
+        const id = at < 0 ? null : nodes[at]!.id;
+        found.add(id);
+        expect([x, y, id]).toEqual([x, y, selectableAt(state, x, y, scale)?.id ?? null]);
+      }
+    }
+    expect(found.size).toBe(6);
+  });
+});
+
+describe('deskWritingCamera', () => {
+  const area = {width: 1000, top: 60, bottom: 700, left: 250};
+  const card = {x: 400, y: 200, width: 260, height: 120};
+
+  it('leaves the canvas where it is for a card in sight that can be read', () => {
+    const now = {tx: 0, ty: 0, s: 1};
+    expect(deskWritingCamera(card, now, area, 0.1)).toBe(now);
+  });
+
+  it('moves no further than a card partly under the sidebar needs', () => {
+    expect(deskWritingCamera(card, {tx: -200, ty: 0, s: 1}, area, 0.1)).toEqual({tx: -130, ty: 0, s: 1});
+  });
+
+  it('comes in to the full size about the card, from too far out to read', () => {
+    const to = deskWritingCamera(card, {tx: 300, ty: 200, s: 0.3}, area, 0.1);
+    expect(to.s).toBe(1);
+    // The card's middle is where it was on screen.
+    expect(530 + to.tx).toBeCloseTo(530 * 0.3 + 300);
+    expect(260 + to.ty).toBeCloseTo(260 * 0.3 + 200);
+  });
+});
+
+describe('cursorFor', () => {
+  it('says what a drag would do', () => {
+    expect(['top', 'top-left', 'bottom-left', 'move', null].map(g => cursorFor(g as never))).toEqual(['crosshair', 'nwse-resize', 'nesw-resize', 'auto', 'auto']);
   });
 });

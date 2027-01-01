@@ -85,8 +85,10 @@ export function LineOutline({edge, from, to, tint, camera}: {edge: CanvasEdge; f
   const transform = useCanvasTransform(camera);
   const halo = useWidth(camera, 8);
   const {curve, arrows} = edgePaths(from, to, edge);
+  // An end with no side named runs on to the card's middle, under the card: so does this.
+  const over = [edge.fromSide ? null : from, edge.toSide ? null : to].flatMap(n => (n && n.type !== 'group' ? [`M ${n.x} ${n.y} h ${n.width} v ${n.height} h ${-n.width} Z`] : [])).join(' ');
   return (
-    <Group transform={transform}>
+    <Group transform={transform} {...(over === '' ? null : {clip: over, invertClip: true})}>
       <Path path={curve} color={tint} style="stroke" strokeWidth={halo} strokeCap="round" />
       {arrows !== '' && <Path path={arrows} color={tint} style="stroke" strokeWidth={halo} strokeJoin="round" />}
       <EdgeRenderer edge={edge} fromNode={from} toNode={to} />

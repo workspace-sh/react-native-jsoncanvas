@@ -1,5 +1,4 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Platform} from 'react-native';
 import {Gesture} from 'react-native-gesture-handler';
 import {useFrameCallback, useSharedValue, withTiming, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
@@ -39,7 +38,7 @@ import {
   type TextNode,
 } from '../../core';
 import {textCardHeight} from '../textCardHeight';
-import {dotAt, edgeScroll, grabAt, isSide, revealCamera, selectableAt, writingCamera, type Grab} from './hits';
+import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from './hits';
 import {frameOf, setFrameValues, type CanvasEditingState, type CanvasEditor, type CanvasFeedback, type Drawing, type Lifting} from './types';
 import type {useCanvasDocument} from './useCanvasDocument';
 
@@ -47,12 +46,14 @@ import type {useCanvasDocument} from './useCanvasDocument';
 const DOUBLE_TAP_MS = 500;
 /** A line let go nearer than this to where it starts, in points, was no more than a slip. */
 const LEAST_LINE = 36;
-/** How near a tap counts as on a line, in points. */
-const LINE_REACH = 14;
 /** How near being in line with another card a moved one goes the rest of the way, in points. */
 const ALIGN_REACH = 6;
 /** The most cards one is lined up with. */
 const ALIGN_WITH = 80;
+/** A press that goes further than this, in points, before it's let go is a drag: as the canvas's own pan has it. */
+const CLICK_REACH = 3;
+/** A second click this near the first, in points, is a double-click. */
+const DOUBLE_CLICK_REACH = 5;
 /** Typing is handed to the host this long after the last letter, and as it ends. */
 const HAND_OUT_MS = 300;
 
@@ -79,6 +80,8 @@ interface Session {
   base: string;
   isNew: boolean;
   back: {tx: number; ty: number; s: number};
+  /** Where the camera went for it. */
+  at: {tx: number; ty: number; s: number};
   timer: ReturnType<typeof setTimeout> | null;
   /** Ended: the version of the document that has it, waited for before the editor goes. */
   endedAt: number | null;
@@ -98,12 +101,28 @@ interface Options {
   cameraMoved: () => void;
   onEditingChange?: (state: CanvasEditingState) => void;
   onFeedback?: (what: CanvasFeedback) => void;
+  /**
+   * There's a mouse, or a trackpad, and a keyboard of its own (the Mac): a
+   * press selects and a drag from it moves at once, and it's a double-click
+   * that writes.
+   */
+  mouse: boolean;
+  /** How long after a click a second makes it a double-click, in milliseconds. */
+  doubleClickMs: number;
+  /** How much of the view's left is covered (a sidebar), in points, now. */
+  leftInset: () => number;
+  /** A card that isn't text was double-clicked. */
+  onNodeOpen?: (node: CanvasNode) => void;
+  /** The camera stays where the writing left it: keep that as the reader's place. */
+  placeKept: () => void;
+  /** The canvas was pressed: the keyboard is its from here. */
+  onPressed?: () => void;
 }
 
 const stepOf = (nodeId: string): string => `write ${nodeId}`;
 
 /** Selecting, moving, resizing and writing cards, and the gestures for it. Everything it changes goes through `doc`. */
-export function useCanvasEditing({editable, doc, camera, viewport, minScale, insets, animateCamera, cameraMoved, onEditingChange, onFeedback}: Options) {
+export function useCanvasEditing({editable, doc, camera, viewport, minScale, insets, animateCamera, cameraMoved, onEditingChange, onFeedback, mouse, doubleClickMs, leftInset, placeKept, onNodeOpen, onPressed}: Options) {
   const {document, current, handOut, draw} = doc;
   const [selectedId, setSelected] = useState<string | null>(null);
   const [lineId, setLineId] = useState<string | null>(null);
@@ -177,6 +196,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const {opened} = doc;
   useEffect(() => {
     setSelectedId(null);
+    if (session.current === null) setWriting(null);
   }, [opened, editable, setSelectedId]);
 
   // ---------- Changes ----------
@@ -214,8 +234,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   /** Where the camera shows all of a card from, if it doesn't from `from`. */
   const revealed = useCallback((card: Rect, from: {tx: number; ty: number; s: number}) => {
     const {viewport: v, insets: i} = viewRef.current;
-    return revealCamera(card, from, {width: v.width, top: i.top, bottom: v.height - i.bottom}, minScale);
-  }, [minScale]);
+    return revealCamera(card, from, {width: v.width, top: i.top, bottom: v.height - i.bottom, left: leftInset()}, minScale);
+  }, [minScale, leftInset]);
   /** A card just made is seen, wherever there was room for it. */
   const reveal = useCallback((nodeId: string) => {
     const card = current()?.getNode(nodeId);
@@ -249,19 +269,38 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (now?.type === 'text') s.card = now;
   }, [current]);
 
+  // Another canvas is about to take this one's place: what's being written belongs to this one.
+  const {leaving} = doc;
+  leaving.current = () => {
+    const s = session.current;
+    if (!s) return false;
+    const state = current();
+    if (s.endedAt === null && state) {
+      if (s.isNew && s.text.trim() === '') {
+        if (s.timer) clearTimeout(s.timer);
+        if (!state.forget(stepOf(s.nodeId))) state.removeNode(s.nodeId);
+      } else keepText();
+    }
+    session.current = null;
+    return true;
+  };
+
   const beginWriting = useCallback((nodeId: string, isNew: boolean) => {
     const node = current()?.getNode(nodeId);
     if (!editable || node?.type !== 'text' || session.current) return;
     const back = {tx: camera.translateX.value, ty: camera.translateY.value, s: camera.scale.value};
-    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, timer: null, endedAt: null};
     setSelectedId(nodeId);
     const {viewport: v, insets: i} = viewRef.current;
-    // The keyboard is about half of a phone upright; the editor keeps to what it leaves.
-    const to = writingCamera(node, {width: v.width, top: i.top, bottom: v.height * 0.55});
-    setWriting({nodeId, text: node.text, card: node, at: to, back, shown: false});
+    const to = mouse
+      ? deskWritingCamera(node, back, {width: v.width, top: i.top, bottom: v.height - i.bottom, left: leftInset()}, minScale)
+      // The keyboard is about half of a phone upright; the editor keeps to what it leaves.
+      : writingCamera(node, {width: v.width, top: i.top, bottom: v.height * 0.55});
+    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, at: to, timer: null, endedAt: null};
+    const there = to.tx === back.tx && to.ty === back.ty && to.s === back.s;
+    setWriting({nodeId, text: node.text, card: node, at: to, back, shown: there});
     cameraMoved();
-    animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w ? {...w, shown: true} : w)));
-  }, [current, editable, camera, animateCamera, cameraMoved, setSelectedId]);
+    if (!there) animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w ? {...w, shown: true} : w)));
+  }, [current, editable, camera, animateCamera, cameraMoved, setSelectedId, mouse, leftInset, minScale]);
 
   const onChangeText = useCallback((text: string) => {
     const s = session.current;
@@ -298,11 +337,16 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (!s || s.endedAt === null || revision < s.endedAt) return;
     session.current = null;
     setWriting(null);
+    // With a mouse the canvas can be moved while a card is written in, and most often didn't have to move for it.
+    if (mouse && (s.back.s === camera.scale.value || s.at.tx !== camera.translateX.value || s.at.ty !== camera.translateY.value)) {
+      placeKept();
+      return;
+    }
     // Back to where it was, and on to the card if that was somewhere else: a new one, or one that grew.
     const card = current()?.getNode(s.nodeId);
     const {tx, ty, s: scale} = (card && revealed(card, s.back)) ?? s.back;
     animateCamera(tx, ty, scale);
-  }, [current, revealed, animateCamera]);
+  }, [current, revealed, animateCamera, mouse, camera, placeKept]);
 
   // What's typed isn't lost with the canvas: the host is given it as this goes.
   const finishing = useRef(finishWriting);
@@ -315,10 +359,10 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const middle = useCallback(() => {
     const {viewport: v, insets: i} = viewRef.current;
     return {
-      x: (v.width / 2 - camera.translateX.value) / camera.scale.value,
+      x: ((v.width + leftInset()) / 2 - camera.translateX.value) / camera.scale.value,
       y: (i.top + (v.height - i.top - i.bottom) / 2 - camera.translateY.value) / camera.scale.value,
     };
-  }, [camera]);
+  }, [camera, leftInset]);
 
   /** A new card at a point on screen (its text starts there), or where there's room in the middle. */
   const addAt = useCallback((at: {x: number; y: number} | null) => {
@@ -355,11 +399,14 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const editor = useMemo<CanvasEditor>(() => {
     const the = (nodeId: string | undefined) => nodeId ?? selectedRef.current;
     return {
-      addTextCard: () => addAt(null),
-      add: (card, size = NEW_CARD_SIZE[card.type]) => {
+      addTextCard: at => addAt(at ?? null),
+      add: (card, size = NEW_CARD_SIZE[card.type], at) => {
         let made: string | null = null;
+        const s = camera.scale.value;
         change(state => {
-          made = addCard(state, freePlace(state, middle(), size), card);
+          made = addCard(state, at
+            ? {x: (at.x - camera.translateX.value) / s, y: (at.y - camera.translateY.value) / s, ...size}
+            : freePlace(state, middle(), size), card);
         });
         if (made === null) return;
         feedback.current?.('add');
@@ -413,6 +460,17 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
         if (id === selectedRef.current || id === lineRef.current) setSelectedId(null);
       },
       select,
+      selectLine: edgeId => {
+        if (!editable) return;
+        select(null);
+        setLineId(edgeId);
+      },
+      nudge: (dx, dy) => {
+        const id = selectedRef.current;
+        if (id === null || session.current) return;
+        // The arrow keys, one after another, are one move to undo.
+        change(state => moveBy(state, id, dx, dy, `nudge ${id}`));
+      },
       // While a card is written in, undo is its editor's own.
       undo: () => {
         if (!session.current) change(state => state.undo());
@@ -421,7 +479,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
         if (!session.current) change(state => state.redo());
       },
     };
-  }, [addAt, middle, beginWriting, finishWriting, change, select, reveal, setSelectedId]);
+  }, [addAt, middle, beginWriting, finishWriting, change, select, reveal, setSelectedId, camera, editable]);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected?.id ?? null;
   const lineRef = useRef<string | null>(null);
@@ -440,6 +498,34 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   // ---------- Taps ----------
 
   const lastTap = useRef({at: -Infinity, selected: null as string | null});
+  const lastClick = useRef({at: -Infinity, x: 0, y: 0});
+  const opening = useRef(onNodeOpen);
+  opening.current = onNodeOpen;
+  /** A second click in the same place, in the system's time for one: it writes in the card there, or makes one. True when it was taken. */
+  const onSecondClick = useCallback((px: number, py: number, hit: CanvasNode | null, onLine: boolean): boolean => {
+    const now = Date.now();
+    const last = lastClick.current;
+    const second = now - last.at < doubleClickMs && Math.hypot(px - last.x, py - last.y) < DOUBLE_CLICK_REACH;
+    lastClick.current = {at: second ? -Infinity : now, x: px, y: py};
+    if (!second || !editable) return false;
+    if (hit?.type === 'text') beginWriting(hit.id, false);
+    else if (hit) opening.current?.(hit);
+    else if (!onLine) addAt({x: px, y: py});
+    return true;
+  }, [doubleClickMs, editable, beginWriting, addAt]);
+  /** Pressed beside the card that's written in: that ends it, and with a mouse the press is on what it's on, as any click is. */
+  const finishAt = useCallback((px: number, py: number) => {
+    finishWriting();
+    const state = current();
+    if (!mouse || !state) return;
+    const s = camera.scale.value;
+    lastClick.current = {at: Date.now(), x: px, y: py};
+    const at = {x: (px - camera.translateX.value) / s, y: (py - camera.translateY.value) / s};
+    const hit = selectableAt(state, at.x, at.y, s);
+    select(hit?.id ?? null);
+    const under = hit ? null : lineAt(state, at.x, at.y, LINE_REACH / s);
+    if (under) setLineId(under.id);
+  }, [finishWriting, current, mouse, camera, select]);
   const onTap = useCallback((px: number, py: number) => {
     const state = current();
     if (!state || session.current) return;
@@ -459,6 +545,9 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
       }
     }
     const hit = selectableAt(state, at.x, at.y, s);
+    if (mouse && onSecondClick(px, py, hit, lineAt(state, at.x, at.y, LINE_REACH / s) !== null)) return;
+    // The press has selected it already.
+    if (mouse && hit && hit.id === selectedRef.current) return;
     if (hit && hit.id === selectedRef.current) {
       // The second tap of a double-tap that selected it: that's the zoom's.
       if (second && before === hit.id) return;
@@ -475,18 +564,31 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
       return;
     }
     if (hit || selectedRef.current !== null || lineRef.current !== null) select(hit?.id ?? null);
-  }, [current, camera, editable, addJoined, beginWriting, select]);
+  }, [current, camera, editable, addJoined, beginWriting, select, mouse, onSecondClick]);
 
+  /** Where a mouse button went down, and that no drag was made of it: react-native-macos's taps end at 0, 0, and however far they went. */
+  const click = useSharedValue({x: 0, y: 0, still: false});
   const tapGesture = useMemo(
-    () =>
-      Gesture.Tap()
-        .maxDistance(10)
-        .maxDuration(350)
+    () => {
+      const tap = Gesture.Tap()
+        .maxDistance(mouse ? CLICK_REACH : 10)
+        // A mouse button held still for a while is still a click: there's no long press.
+        .maxDuration(mouse ? 10_000 : 350)
         .onEnd((event, success) => {
           'worklet';
-          if (success) scheduleOnRN(onTap, event.x, event.y);
-        }),
-    [onTap],
+          if (!success) return;
+          if (!mouse) scheduleOnRN(onTap, event.x, event.y);
+          else if (click.value.still) scheduleOnRN(onTap, click.value.x, click.value.y);
+        });
+      if (!mouse) return tap;
+      return tap
+        .onTouchesDown(event => {
+          'worklet';
+          const touch = event.allTouches[0];
+          if (touch) click.value = {x: touch.x, y: touch.y, still: true};
+        });
+    },
+    [onTap, mouse, click],
   );
 
   /** A long press on nothing that has a menu: a new card there. True when it was taken. */
@@ -516,7 +618,35 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const down = useSharedValue({x: 0, y: 0});
   const start = useSharedValue({x: 0, y: 0, width: 0, height: 0, tx: 0, ty: 0});
   const finger = useSharedValue({x: 0, y: 0, dx: 0, dy: 0});
+  /** When the canvas last moved along at an edge. */
+  const scrolledAt = useSharedValue(0);
   const resizing = useRef<Rect | null>(null);
+
+  // With a mouse, a card is moved by the press that selects it: what it's on is known here, before anything is heard of it in React.
+  const pressable = useSharedValue<{version: number; map: PressMap}>({version: 0, map: []});
+  const chosen = useSharedValue(-1);
+  const pressIds = useRef<{version: number; ids: string[]}>({version: 0, ids: []});
+  useEffect(() => {
+    if (!mouse) return;
+    const nodes = editable ? document?.nodes ?? [] : [];
+    pressIds.current = {version: pressIds.current.version + 1, ids: nodes.map(n => n.id)};
+    pressable.value = {version: pressIds.current.version, map: pressMap(nodes)};
+  }, [mouse, editable, document, pressable]);
+  useEffect(() => {
+    if (mouse) chosen.value = pressIds.current.ids.indexOf(selectedId ?? '');
+  }, [mouse, selectedId, document, chosen]);
+  const pressed = useRef(onPressed);
+  pressed.current = onPressed;
+  const onPress = useCallback((index: number, version: number) => {
+    pressed.current?.();
+    const id = pressIds.current.version === version ? pressIds.current.ids[index] : undefined;
+    if (id === undefined || session.current) return;
+    // Known at once: what the drag does next is to this card, whether or not it's been drawn selected.
+    selectedRef.current = id;
+    lineRef.current = null;
+    setSelectedId(id);
+    feedback.current?.('select');
+  }, [setSelectedId]);
 
   /** The canvas moving along at an edge: looked at on each frame, so only while something is dragged. */
   const edges = useRef<{setActive: (on: boolean) => void} | null>(null);
@@ -643,6 +773,31 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
         .onTouchesDown((event, manager) => {
           'worklet';
           const touch = event.allTouches[0];
+          if (mouse && touch) {
+            const p = pressable.value;
+            const k = camera.scale.value;
+            const on = pressedAt(p.map, (touch.x - camera.translateX.value) / k, (touch.y - camera.translateY.value) / k, k);
+            const card = {x: x.value * k + camera.translateX.value, y: y.value * k + camera.translateY.value, width: width.value * k, height: height.value * k};
+            const grab = grabbable.value ? grabAt(card, touch.x, touch.y) : null;
+            down.value = {x: touch.x, y: touch.y};
+            // The selected card's own corners and dots first, then the card in front there, then the selected one by its middle (a group by its inside).
+            if (grab !== null && (grab !== 'move' || on < 0 || on === chosen.value)) {
+              under.value = grab;
+              scheduleOnRN(onPress, -1, p.version);
+              return;
+            }
+            if (on < 0) {
+              under.value = null;
+              scheduleOnRN(onPress, -1, p.version);
+              manager.fail();
+              return;
+            }
+            under.value = 'move';
+            until.value = -1;
+            setFrameValues({x, y, width, height}, {x: p.map[on * 5]!, y: p.map[on * 5 + 1]!, width: p.map[on * 5 + 2]!, height: p.map[on * 5 + 3]!});
+            scheduleOnRN(onPress, on, p.version);
+            return;
+          }
           if (!grabbable.value || !touch || event.numberOfTouches > 1) {
             // Not on the selected card: the canvas's own gestures go on at once.
             if (grabbed.value === null) manager.fail();
@@ -656,7 +811,11 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
         })
         .onStart(() => {
           'worklet';
+          click.value = {...click.value, still: false};
           const what = under.value ?? 'move';
+          // Not where the last drag ended: the first frame can come before the first move.
+          finger.value = {x: down.value.x, y: down.value.y, dx: 0, dy: 0};
+          scrolledAt.value = Date.now();
           grabbed.value = what;
           start.value = {...frameOf(lifting.frame), tx: camera.translateX.value, ty: camera.translateY.value};
           near.value = [];
@@ -670,7 +829,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
           } else {
             lifts.value += 1;
             until.value = Infinity;
-            held.value = Platform.OS === 'macos' ? 1 : withTiming(1, {duration: 150});
+            // (withTiming corrupts shared values on react-native-macos.)
+            held.value = mouse ? 1 : withTiming(1, {duration: 150});
           }
           scheduleOnRN(onGrab, what);
         })
@@ -695,18 +855,21 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
             scheduleOnRN(onLineDrop, what, tip.value, lines.value);
             return;
           }
-          held.value = Platform.OS === 'macos' ? 0 : withTiming(0, {duration: 150});
+          held.value = mouse ? 0 : withTiming(0, {duration: 150});
           // Taken over by the system too (a call, a swipe): what the finger did still counts.
           scheduleOnRN(onDrop, what === 'move' ? frameOf(lifting.frame) : null, lifts.value);
         }),
-    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, until, held, lifting, lifts, lines, near, guides, side, lineFrom, tip, target, lineUntil, follow, onGrab, onDrop, onLineDrop],
+    [grabbable, grabbed, under, down, camera, x, y, width, height, start, finger, scrolledAt, until, held, lifting, lifts, lines, near, guides, side, lineFrom, tip, target, lineUntil, follow, onGrab, onDrop, onLineDrop, mouse, pressable, chosen, onPress, click],
   );
 
-  // A card held at the edge of the screen: the canvas moves along under it.
-  const scroll = useFrameCallback(info => {
+  // A card held at the edge of the screen: the canvas moves along under it. By the clock and not the frame's own time,
+  // which on react-native-macos is counted from two different starts.
+  const scroll = useFrameCallback(() => {
     'worklet';
     if (grabbed.value === null) return;
-    const ms = Math.min(50, info.timeSincePreviousFrame ?? 16);
+    const now = Date.now();
+    const ms = Math.max(0, Math.min(50, now - scrolledAt.value));
+    scrolledAt.value = now;
     const dx = edgeScroll(finger.value.x, 0, viewport.width, ms);
     const dy = edgeScroll(finger.value.y, top, viewport.height - bottom, ms);
     if (dx === 0 && dy === 0) return;
@@ -716,13 +879,24 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   }, false);
   edges.current = scroll;
 
+  /** The pointer's shape at a point on screen, by what a drag from there would do. */
+  const cursorAt = useCallback((px: number, py: number): ReturnType<typeof cursorFor> => {
+    if (!grabbable.value) return 'auto';
+    const s = camera.scale.value;
+    return cursorFor(grabAt({x: x.value * s + camera.translateX.value, y: y.value * s + camera.translateY.value, width: width.value * s, height: height.value * s}, px, py));
+  }, [grabbable, camera, x, y, width, height]);
+
   return {
+    cursorAt,
+    /** Marked not `still` as the canvas is dragged. */
+    click,
     selection: selected && editable ? {ids, lifting, drawing, writing: isWriting} : null,
     line: editable ? line : null,
     writing,
     onChangeText,
     onDrawn,
     onLongPress,
+    finishAt,
     editor,
     tapGesture,
     dragGesture,

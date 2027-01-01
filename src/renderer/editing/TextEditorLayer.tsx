@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {Keyboard, Pressable, StyleSheet, TextInput} from 'react-native';
+import {Keyboard, Platform, Pressable, StyleSheet, TextInput} from 'react-native';
 import Animated, {useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
 import {NODE} from '../metrics';
 import {getNodeColors, getTextColor, type ColorScheme} from '../theme';
@@ -9,7 +9,7 @@ import type {Writing} from './useCanvasEditing';
 /** The size of a card's body text, in the canvas's units. */
 const BODY = 13;
 /** The least size text is written at, on screen: a card too wide for the screen is written in narrower than it is. */
-const READABLE = 15;
+const READABLE = Platform.OS === 'macos' ? 11 : 15;
 
 /**
  * The card being written in: an editor over its place on the canvas, as wide
@@ -24,7 +24,7 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   colorScheme: ColorScheme;
   renderEditor?: (editor: CanvasTextEditorProps) => React.ReactNode;
   onChangeText: (text: string) => void;
-  onFinish: () => void;
+  onFinish: (x: number, y: number) => void;
 }) {
   const {card, shown, at} = writing;
   const keyboardTop = useKeyboardTop(viewport.height);
@@ -50,7 +50,7 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   return (
     <>
       {/* With an editor of its own, a host has its own Done: one is enough to be read out. */}
-      <Pressable style={StyleSheet.absoluteFill} onPress={onFinish} accessible={!renderEditor} accessibilityRole="button" accessibilityLabel="Done" />
+      <Pressable style={StyleSheet.absoluteFill} onPress={event => onFinish(event.nativeEvent.locationX, event.nativeEvent.locationY)} accessible={!renderEditor} accessibilityRole="button" accessibilityLabel="Done" />
       <Animated.View
         style={[
           styles.card,

@@ -1,4 +1,4 @@
-import {useCallback, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createCanvasState, keepUnchanged, parseCanvas, serializeCanvas, type CanvasState} from '../../core';
 
 /** How many of its own versions a canvas remembers having handed out: more than a host saves behind. */
@@ -25,12 +25,25 @@ interface Held {
  * document, however late: only a `content` it didn't write itself is read.
  * With the same `documentId` that is the same canvas changed elsewhere: the
  * camera stays, and so does what can be undone.
+ *
+ * Another `documentId` is another canvas in the same view. Before this one
+ * is let go, `leaving` puts what's still being written into it, and it's
+ * handed to the `onChange` it was shown with, not to the next canvas's.
  */
 export function useCanvasDocument(content: string, documentId: string | undefined, onChange: ((content: string) => void) | undefined) {
   const held = useRef<Held | null>(null);
   const [, setDrawn] = useState(0);
+  /** Ends what's being written, into the canvas as it is. False when nothing was: every other change is handed out as it's made. */
+  const leaving = useRef<(() => boolean) | null>(null);
+  const onChangeRef = useRef(onChange);
+  const left = useRef<(() => void)[]>([]);
 
   const before = held.current;
+  if (before?.state && before.documentId !== documentId && leaving.current?.()) {
+    const text = serializeCanvas(before.state.document, before.content);
+    const to = onChangeRef.current;
+    if (text !== (before.handedOut.at(-1) ?? before.content)) left.current.push(() => to?.(text));
+  }
   const sameCanvas = before !== null && documentId !== undefined && before.documentId === documentId;
   if (before === null || before.documentId !== documentId || before.content !== content) {
     const mine = before !== null && before.documentId === documentId ? before.handedOut.lastIndexOf(content) : -1;
@@ -56,8 +69,10 @@ export function useCanvasDocument(content: string, documentId: string | undefine
   }
   const {state, revision, opened} = held.current!;
 
-  const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  useEffect(() => {
+    for (const handOver of left.current.splice(0)) handOver();
+  });
 
   /** Hand the canvas as it is now to the host. */
   const handOut = useCallback(() => {
@@ -81,5 +96,5 @@ export function useCanvasDocument(content: string, documentId: string | undefine
   const document = useMemo(() => (revision >= 0 ? (state?.document ?? null) : null), [state, revision]);
 
   const current = useCallback((): CanvasState | null => held.current?.state ?? null, []);
-  return {state, document, revision, opened, current, handOut, draw};
+  return {state, document, revision, opened, current, handOut, draw, leaving};
 }

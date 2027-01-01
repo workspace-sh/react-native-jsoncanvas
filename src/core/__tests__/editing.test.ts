@@ -87,6 +87,15 @@ describe('one step to undo each', () => {
 });
 
 describe('what leaves no step', () => {
+  it('is one step for moves of the same name, as the arrow keys make', () => {
+    const state = createCanvasState(doc());
+    const was = state.getNode('a')!.x;
+    for (let i = 0; i < 3; i++) moveBy(state, 'a', 1, 0, 'nudge a');
+    expect(state.getNode('a')!.x).toBe(was + 3);
+    state.undo();
+    expect(state.getNode('a')!.x).toBe(was);
+  });
+
   it('a move of nothing, or text that did not change', () => {
     const state = createCanvasState(doc());
     moveBy(state, 'a', 0.2, 0.3);
