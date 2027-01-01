@@ -1,6 +1,6 @@
 import {bringToFront, colorCard, inLine, sendToBack} from '../arranging';
 import {createCanvasState, type CanvasState} from '../canvas-state';
-import {arrowsOf, changeLine, connect, connectToNew, lineAt, newCardAt, newCardBeside, sideTowards} from '../lines';
+import {arrowsOf, asksForCard, changeLine, connect, connectToNew, lineAt, newCardAt, newCardBeside, sideTowards} from '../lines';
 import {connectionPoint} from '../line-geometry';
 import {parseCanvas, serializeCanvas} from '../serialization';
 import type {CanvasDocument, CanvasEdge, CanvasNode} from '../types';
@@ -89,6 +89,15 @@ describe('connecting cards', () => {
     expect(newCardAt(from, 'bottom', {x: 50, y: 400}, size).y).toBe(400);
     expect(newCardAt(from, 'top', {x: 50, y: -400}, size).y).toBe(-460);
   });
+});
+
+it('makes no card for a line let go where it began, or over the card it came from', () => {
+  const from = {x: 0, y: 0, width: 100, height: 60};
+  expect(asksForCard(from, 'bottom', {x: 50, y: 70}, 36)).toBe(false);
+  expect(asksForCard(from, 'bottom', {x: 90, y: 5}, 36)).toBe(false);
+  expect(asksForCard(from, 'bottom', {x: 50, y: 100}, 36)).toBe(true);
+  // Let go beside or above it: a card there, though the line left by the bottom.
+  expect(asksForCard(from, 'bottom', {x: 50, y: -60}, 36)).toBe(true);
 });
 
 it('puts a card beside one it is joined to, and not over another', () => {

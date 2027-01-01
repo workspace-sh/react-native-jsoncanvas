@@ -47,6 +47,6 @@ export {
   type NewCard,
   type ResizeHandle,
 } from './editing';
-export {arrowsOf, changeLine, connect, connectToNew, lineAt, newCardAt, newCardBeside, sideTowards, type Arrows} from './lines';
+export {arrowsOf, asksForCard, changeLine, connect, connectToNew, lineAt, newCardAt, newCardBeside, sideTowards, type Arrows} from './lines';
 export {connectionPoint, controlPoints, distanceToLine, edgePaths, endAngle, type Point} from './line-geometry';
 export {bringToFront, colorCard, inLine, sendToBack, type Guide} from './arranging';

@@ -11,7 +11,7 @@ import {
   changeLine,
   colorCard,
   connect,
-  connectionPoint,
+  asksForCard,
   connectToNew,
   duplicate,
   freePlace,
@@ -550,10 +550,8 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (state && card && to !== null) {
       revision = change(st => void connect(st, card.id, from, to));
       if (revision !== null) feedback.current?.('add');
-    } else if (card) {
-      const start = connectionPoint(card, from);
-      const far = Math.hypot(at.x - start.x, at.y - start.y) * camera.scale.value;
-      if (far >= LEAST_LINE) revision = addJoined(card.id, from, (_, c) => newCardAt(c, from, at));
+    } else if (card && asksForCard(card, from, at, LEAST_LINE / camera.scale.value)) {
+      revision = addJoined(card.id, from, (_, c) => newCardAt(c, from, at));
     }
     // Drawn here until the recording has it; no line made, gone at once.
     lineUntil.value = revision ?? -1;

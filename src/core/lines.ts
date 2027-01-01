@@ -36,6 +36,17 @@ export function connect(state: CanvasState, fromId: string, fromSide: EdgeSide, 
   return id;
 }
 
+/**
+ * Whether a line let go at `at`, over no other card, asks for a new one. Not
+ * when it was let go over the card it came from, or within `least` of where it
+ * began: that's a change of mind.
+ */
+export function asksForCard(from: Rect, fromSide: EdgeSide, at: Point, least: number): boolean {
+  if (at.x >= from.x && at.x <= from.x + from.width && at.y >= from.y && at.y <= from.y + from.height) return false;
+  const start = connectionPoint(from, fromSide);
+  return Math.hypot(at.x - start.x, at.y - start.y) >= least;
+}
+
 /** Where a new card goes for a line let go at `at` to meet the middle of the side it comes to. */
 export function newCardAt(from: Rect, fromSide: EdgeSide, at: Point, size: {width: number; height: number} = NEW_TEXT_CARD): Rect {
   const around = {x: at.x - size.width / 2, y: at.y - size.height / 2, ...size};
