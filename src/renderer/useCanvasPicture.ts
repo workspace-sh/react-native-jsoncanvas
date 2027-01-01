@@ -2,7 +2,7 @@ import {useCallback, useState, useEffect, useRef} from 'react';
 import {ClipOp, Skia, createPicture, matchFont, PaintStyle, TileMode} from 'react-native-skia';
 import {canvasFont} from './fonts';
 import type {SkPicture, SkCanvas, SkFont, SkPaint, SkImage} from 'react-native-skia';
-import type {CanvasNode, CanvasEdge, TextNode, LinkNode, FileNode, GroupNode} from '../core';
+import type {CanvasNode, CanvasEdge, TextNode, LinkNode, FileNode, GroupNode, PicturePath} from '../core';
 import type {EnrichedTextNode} from './extensions/cssclasses';
 import {hasCallouts, parseCallouts, getHeader, getFooter, getLabels, getCenteredCallout} from './extensions/callouts';
 import {
@@ -153,7 +153,7 @@ export type ImageCache = Map<string, ImageCacheEntry>;
 
 /** Extract raster image URIs from nodes (group backgrounds + file node images).
  *  SVGs are excluded — they render live during pinch for vector fidelity. */
-function collectImageUris(allNodes: CanvasNode[], basePath?: string, remoteImages?: RemoteImages): string[] {
+function collectImageUris(allNodes: CanvasNode[], basePath?: string | PicturePath, remoteImages?: RemoteImages): string[] {
   const uris: string[] = [];
   for (const node of allNodes) {
     const drawn = node.type === 'group' ? !!node.background && !SVG_RE.test(node.background) : node.type === 'file' && RASTER_RE.test(node.file);
@@ -326,7 +326,7 @@ function drawCard(canvas: SkCanvas, node: CanvasNode, colorScheme: ColorScheme) 
   }
 }
 
-function drawGroupBackground(canvas: SkCanvas, node: GroupNode, imageCache: ImageCache, basePath?: string, remoteImages?: RemoteImages) {
+function drawGroupBackground(canvas: SkCanvas, node: GroupNode, imageCache: ImageCache, basePath?: string | PicturePath, remoteImages?: RemoteImages) {
   const uri = pictureUri(node, basePath, remoteImages);
   if (!uri) return;
   const entry = imageCache.get(uri);
@@ -369,7 +369,7 @@ function drawGroupBackground(canvas: SkCanvas, node: GroupNode, imageCache: Imag
   canvas.restore();
 }
 
-function drawFileImage(canvas: SkCanvas, node: FileNode, imageCache: ImageCache, basePath: string | undefined, imageNames: ImageNames, remoteImages?: RemoteImages) {
+function drawFileImage(canvas: SkCanvas, node: FileNode, imageCache: ImageCache, basePath: string | PicturePath | undefined, imageNames: ImageNames, remoteImages?: RemoteImages) {
   if (!RASTER_RE.test(node.file)) return; // SVGs render live for vector fidelity
   const uri = pictureUri(node, basePath, remoteImages);
   if (!uri) return;
@@ -586,14 +586,14 @@ function drawLinkNode(canvas: SkCanvas, node: LinkNode, colorScheme: ColorScheme
   canvas.drawText(address, x, top + LINK.addressOffset, useTextPaint(mutedColor), getUrlFont());
 }
 
-function drawFileLabel(canvas: SkCanvas, node: FileNode, colorScheme: ColorScheme, imageNames: ImageNames, remoteImages?: RemoteImages) {
+function drawFileLabel(canvas: SkCanvas, node: FileNode, colorScheme: ColorScheme, imageNames: ImageNames, remoteImages?: RemoteImages, basePath?: string | PicturePath) {
   // Where the platform reveals filenames on demand, image nodes carry no
   // baked-in label (#49) — and the hover chip is never recorded here even
   // when one is showing. This snapshot stands in for the live tree during a
   // pinch, so a chip baked into it would freeze mid-gesture, still showing a
   // label the live tree beneath had already dismissed. Mirrors the early
   // return in `SkiaFileRenderer`; the two paths must agree.
-  const label = cardLabel(node, imageNames, remoteImages);
+  const label = cardLabel(node, imageNames, remoteImages, basePath);
   if (!label) return;
 
   const labelY = label.centred
@@ -692,7 +692,7 @@ interface RecordingInputs {
   nodeMap: Map<string, CanvasNode>;
   colorScheme: ColorScheme;
   /** Directory containing the .canvas file — used to resolve relative `file` paths. */
-  basePath?: string;
+  basePath?: string | PicturePath;
   /** Whether image names are drawn in their cards (CanvasView's `imageNames`). */
   imageNames?: ImageNames;
   remoteImages?: RemoteImages;
@@ -792,7 +792,7 @@ const LAYERS = {
   text: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs) => {
     for (const node of d.textNodes) drawUncovered(canvas, d, node, () => drawTextNode(canvas, node, inputs.colorScheme));
     for (const node of d.linkNodes) drawUncovered(canvas, d, node, () => drawLinkNode(canvas, node, inputs.colorScheme));
-    for (const node of d.fileNodes) drawUncovered(canvas, d, node, () => drawFileLabel(canvas, node, inputs.colorScheme, inputs.imageNames ?? 'onReveal', inputs.remoteImages));
+    for (const node of d.fileNodes) drawUncovered(canvas, d, node, () => drawFileLabel(canvas, node, inputs.colorScheme, inputs.imageNames ?? 'onReveal', inputs.remoteImages, inputs.basePath));
   },
   /** Layer 5: file images. */
   fileImages: (canvas: SkCanvas, d: Sorted, inputs: RecordingInputs, images: ImageCache) => {
@@ -850,7 +850,7 @@ export function recordNodesPicture(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
   colorScheme: ColorScheme,
-  basePath: string | undefined,
+  basePath: string | PicturePath | undefined,
   imageNames: ImageNames,
   remoteImages: RemoteImages | undefined,
   images: ImageCache,
@@ -863,7 +863,7 @@ export function recordNodesPicture(
 }
 
 /** Loads the raster images some nodes draw (file nodes, group backgrounds), for `recordNodesPicture`. */
-export function loadNodeImages(nodes: CanvasNode[], basePath?: string, remoteImages?: RemoteImages): Promise<ImageCache> {
+export function loadNodeImages(nodes: CanvasNode[], basePath?: string | PicturePath, remoteImages?: RemoteImages): Promise<ImageCache> {
   return loadImageCache(collectImageUris(nodes, basePath, remoteImages));
 }
 
@@ -962,8 +962,8 @@ export function useCanvasPicture(inputs: RecordingInputs, lifted: ReadonlySet<st
   inputsRef.current = inputs;
 
   // Effect 2 — Picture recording, layer by layer (LAYERS). New content, a
-  // new colour scheme or a change to how image names show records every
-  // layer; images finishing loading records only the layers that draw them.
+  // new colour scheme or a change to how image names show or where images
+  // are records every layer; images finishing loading records only the layers that draw them.
   const layersRef = useRef<{key: unknown[]; sorted: Sorted; layers: Partial<Record<LayerName, SkPicture>>} | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -973,7 +973,7 @@ export function useCanvasPicture(inputs: RecordingInputs, lifted: ReadonlySet<st
       requestAnimationFrame(() => {
         if (cancelled) return;
         const current = inputsRef.current;
-        const key = [current.nodeMap, current.colorScheme, current.imageNames, current.remoteImages, current.allNodes, current.edges];
+        const key = [current.nodeMap, current.colorScheme, current.imageNames, current.remoteImages, current.basePath, current.allNodes, current.edges];
         const kept = layersRef.current;
         const same = kept != null && kept.key.every((k, i) => k === key[i]);
         const sorted = same ? kept.sorted : sortInputs(current);
@@ -991,7 +991,7 @@ export function useCanvasPicture(inputs: RecordingInputs, lifted: ReadonlySet<st
     });
 
     return () => { cancelled = true; };
-  }, [inputs.nodeMap, inputs.colorScheme, inputs.imageNames, inputs.remoteImages, cacheVersion]);
+  }, [inputs.nodeMap, inputs.colorScheme, inputs.imageNames, inputs.remoteImages, inputs.basePath, cacheVersion]);
 
   // Effect 3 — the rest of the canvas, while a card is selected: recorded
   // ahead of the drag, and kept through it and after (the drop changes only
@@ -1013,7 +1013,7 @@ export function useCanvasPicture(inputs: RecordingInputs, lifted: ReadonlySet<st
       setRest({of, under: composeLayers(layers, UNDER_LAYERS, sorted.bounds), over: over(DETAIL_LAYERS.full), overOverview: over(DETAIL_LAYERS.overview)});
     });
     return () => cancelAnimationFrame(frame);
-  }, [of, restNodes, restEdges, inputs.colorScheme, inputs.imageNames, inputs.remoteImages, cacheVersion]);
+  }, [of, restNodes, restEdges, inputs.colorScheme, inputs.imageNames, inputs.remoteImages, inputs.basePath, cacheVersion]);
 
   const recordNodes = useCallback((nodes: CanvasNode[], edges: CanvasEdge[]): SkPicture => {
     const {colorScheme, basePath, imageNames, remoteImages} = inputsRef.current;

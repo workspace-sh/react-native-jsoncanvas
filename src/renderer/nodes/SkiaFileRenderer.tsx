@@ -2,7 +2,7 @@ import React, {memo} from 'react';
 import {Text, RoundedRect, matchFont} from 'react-native-skia';
 import {canvasFont} from '../fonts';
 import {SYSTEM_FONT} from '../typography';
-import type {FileNode} from '../../core';
+import type {FileNode, PicturePath} from '../../core';
 import {getChipBackground, getMutedTextColor, getTextColor, type ColorScheme} from '../theme';
 import {CHIP, LABEL} from '../metrics';
 import {cardLabel, type ImageNames} from '../utils/fileNodeLabel';
@@ -21,6 +21,8 @@ interface Props {
   /** Whether image names show in the card or only when revealed. */
   imageNames?: ImageNames;
   remoteImages?: RemoteImages;
+  /** Where pictures are found: a card whose picture isn't there says its name. */
+  basePath?: string | PicturePath;
 }
 
 let _nameFont: ReturnType<typeof matchFont> | null = null;
@@ -54,7 +56,7 @@ function getSubpathFont() {
  * for the live tree during a pinch, and a hover chip baked into it would
  * freeze mid-gesture. Hover is a live-tree-only affordance.
  */
-function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = false, imageNames = 'onReveal', remoteImages}: Props) {
+function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = false, imageNames = 'onReveal', remoteImages, basePath}: Props) {
   const nameFont = getNameFont();
   const subpathFont = getSubpathFont();
   if (!nameFont) return null;
@@ -62,7 +64,7 @@ function SkiaFileRendererView({node, colorScheme, offsetX, offsetY, revealed = f
   const textColor = getTextColor(colorScheme);
   const mutedColor = getMutedTextColor(colorScheme);
   const fileName = node.file.split('/').pop() ?? node.file;
-  const label = cardLabel(node, imageNames, remoteImages);
+  const label = cardLabel(node, imageNames, remoteImages, basePath);
 
   const labelX = node.x + offsetX + node.width / 2;
   const nameWidth = nameFont.measureText(fileName).width;

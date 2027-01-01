@@ -9,6 +9,14 @@ export function isImageFile(file: string): boolean {
   return IMAGE.test(file);
 }
 
+/**
+ * Where a picture kept in files is, asked with the name the canvas gives it (a
+ * file card's `file`, a group's `background`): a path or a `file://` URI. Null
+ * when there's none to show, and a card then says its file's name; undefined
+ * while it isn't known yet, and the picture is drawn as one still loading.
+ */
+export type PicturePath = (file: string) => string | null | undefined;
+
 /** The address of the picture a node shows from a website (an image's card, a group's background); null when it shows none, or a file's. */
 export function webPictureOf(node: CanvasNode): string | null {
   if (node.type === 'group') return node.background !== undefined && WEB.test(node.background) ? node.background : null;

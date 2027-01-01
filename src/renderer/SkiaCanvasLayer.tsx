@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {StyleSheet, type ViewStyle} from 'react-native';
 import {Canvas, createPicture, Group, Picture, processTransform3d, type SkPicture} from 'react-native-skia';
 import {useDerivedValue, useSharedValue, type SharedValue} from 'react-native-reanimated';
-import type {CanvasEdge, CanvasNode, TextNode, LinkNode, FileNode, GroupNode, Rect} from '../core';
+import type {CanvasEdge, CanvasNode, TextNode, LinkNode, FileNode, GroupNode, PicturePath, Rect} from '../core';
 import {hasCssClasses, enrichNodes, type EnrichedNode} from './extensions/cssclasses';
 import {EdgeRenderer} from './edges/EdgeRenderer';
 import {SkiaCardRenderer} from './nodes/SkiaCardRenderer';
@@ -66,7 +66,8 @@ interface SkiaCanvasLayerProps {
   camera: CameraValues;
   viewportWidth: number;
   viewportHeight: number;
-  basePath?: string;
+  /** The canvas's folder, or what says where its pictures are (CanvasView's `picturePath`). */
+  basePath?: string | PicturePath;
   /**
    * Image file node the pointer is currently over (macOS hover), or null.
    * Reveals that node's filename chip — see `SkiaFileRenderer`. Plain React
@@ -340,6 +341,7 @@ export function SkiaCanvasLayer({
               offsetY={0}
               imageNames={imageNames}
               remoteImages={remoteImages}
+              basePath={basePath}
             />
           </Uncovered>
         ))}

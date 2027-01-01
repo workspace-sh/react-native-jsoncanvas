@@ -34,7 +34,7 @@ export {arrowsOf, type Arrows, type NewCard} from './core';
 export {CanvasNodePreview, canvasNodePreviewSize, type CanvasNodePreviewProps} from './renderer/CanvasNodePreview';
 export {nodesMatching} from './renderer/findNodes';
 export {resolveFileUri} from './renderer/utils/resolveFileUri';
-export {isImageFile, webPictureOf, webPictures} from './core/pictures';
+export {isImageFile, webPictureOf, webPictures, type PicturePath} from './core/pictures';
 export type {RemoteImages} from './renderer/utils/remoteImages';
 export {CanvasMinimap, type Insets, type MinimapPosition} from './renderer/CanvasMinimap';
 export {EDGE_PRESET_COLORS, getNodeColors, resolveScheme, type ColorScheme} from './renderer/theme';

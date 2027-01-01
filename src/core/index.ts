@@ -26,7 +26,7 @@ export {
 } from './operations';
 export {createCanvasState, type CanvasState} from './canvas-state';
 export {newId, withDistinctIds} from './ids';
-export {isImageFile, siteOf, webPictureOf, webPictures} from './pictures';
+export {isImageFile, siteOf, webPictureOf, webPictures, type PicturePath} from './pictures';
 export {
   addCard,
   addTextCard,

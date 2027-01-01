@@ -185,6 +185,21 @@ Fields the format doesn't name are kept, and a new card left empty goes away.
 The changes are pure functions in `src/core/editing.ts`, with no React, for
 any renderer to use.
 
+### Pictures in files
+
+A relative `file` or `background` is found from `basePath`, the folder the
+canvas is in. A host that finds its files another way gives `picturePath`
+instead, which is asked where each picture is:
+
+```tsx
+<CanvasView content={json} picturePath={file => places.get(file)} />
+```
+
+It answers with a path or a `file://` URI; with null when there's no picture
+to show, and the card says its file's name; or with undefined while it isn't
+known yet, and nothing is said of it. Give a new function when an answer
+changes, and the canvas is drawn again. `CanvasNodePreview` takes the same.
+
 ### Pictures on the web
 
 A card or a group's background can name its picture by a web address. It's

@@ -1,5 +1,5 @@
-import {isImageFile, type FileNode} from '../../core';
-import {waitingFor, waitingText, type RemoteImages} from './remoteImages';
+import {isImageFile, type FileNode, type PicturePath} from '../../core';
+import {pictureUri, waitingFor, waitingText, type RemoteImages} from './remoteImages';
 
 export {isImageFile};
 
@@ -34,11 +34,13 @@ export function hasInlineLabel(node: FileNode, imageNames: ImageNames = 'onRevea
  * What's written in a file node's card, for both renderers: its name, under
  * its image or in the middle of a card with nothing else in it; or, for an
  * image on the web that waits to be loaded, what a tap does and the site it's
- * from. Null when nothing is.
+ * from. An image that `basePath` says isn't there is a card with nothing else
+ * in it. Null when nothing is.
  */
-export function cardLabel(node: FileNode, imageNames: ImageNames, remoteImages: RemoteImages | undefined): {name: string; detail?: string; centred: boolean} | null {
+export function cardLabel(node: FileNode, imageNames: ImageNames, remoteImages: RemoteImages | undefined, basePath?: string | PicturePath): {name: string; detail?: string; centred: boolean} | null {
   const url = waitingFor(node, remoteImages);
   if (url !== null) return {...waitingText(url, remoteImages), centred: true};
-  if (!hasInlineLabel(node, imageNames)) return null;
-  return {name: node.file.split('/').pop() ?? node.file, detail: node.subpath, centred: !isImageFile(node.file)};
+  const pictured = isImageFile(node.file) && !(typeof basePath === 'function' && pictureUri(node, basePath, remoteImages) === null);
+  if (pictured && !hasInlineLabel(node, imageNames)) return null;
+  return {name: node.file.split('/').pop() ?? node.file, detail: node.subpath, centred: !pictured};
 }
