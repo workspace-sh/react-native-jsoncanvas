@@ -201,7 +201,11 @@ export function CanvasView({
   renderTextEditor?: RenderTextEditor;
   /** A menu was asked for: with the right button, a finger held down, or the keyboard. The card there is selected. */
   onMenu?: (request: CanvasMenuRequest) => void;
-  /** A card other than text was double-clicked, or Enter pressed on it: a file or a link to open, a group to name. */
+  /**
+   * A card other than text was double-clicked, or Enter pressed on it: a file
+   * or a link to open, a group to name. Where the canvas is only viewed, any
+   * card, a text card too, by one click or Enter.
+   */
   onActivate?: (card: CanvasNode) => void;
   /** Where the picture of a file card is on this device; null for one that isn't to be shown. Left out, none is. */
   picturePath?: (file: string) => string | null;

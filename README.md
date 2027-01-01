@@ -279,8 +279,8 @@ import {CanvasView} from '@workspace.sh/react-native-jsoncanvas/gtk';
 - **Menus and opening:** `onMenu` says a menu was asked for (the right
   button, a finger held down, Menu or Shift+F10), on which card or line and where;
   the app shows its own. `onActivate` is a double-click or Enter on a file,
-  a link or a group, and one click where the canvas is only viewed. Menus
-  work there too.
+  a link or a group. Where the canvas is only viewed it's one click or Enter
+  on any card, text cards too. Menus work there as well.
 
 Peers: `@gtkx/react` and `@gtkx/cairo` (optional, so non-GTK installs
 don't fetch them), plus the app's GTKX-generated `@gtkx/gi` and

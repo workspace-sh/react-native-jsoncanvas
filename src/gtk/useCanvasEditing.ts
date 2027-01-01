@@ -847,11 +847,11 @@ export function useCanvasEditing({
     [current, camera, editable],
   );
 
-  /** Opens a card: a text card to be written in, any other as the app does. */
+  /** Opens a card: a text card to be written in where that can be done, any other as the app does. */
   const open = useCallback(
     (card: CanvasNode): void => {
-      if (card.type !== 'text') onActivate?.(card);
-      else if (editable) beginWriting(card.id, false);
+      if (editable && card.type === 'text') beginWriting(card.id, false);
+      else onActivate?.(card);
     },
     [onActivate, editable, beginWriting],
   );
