@@ -20,8 +20,8 @@ describe('what a card says is drawn, all of it', () => {
   });
 
   it('draws a task as done or not', () => {
-    expect(drawn('- [ ] call\n  - [x] find the number\n- buy')).toBe('☐ call\n    ☑ find the number\n• buy');
-    expect(drawn('1. [x] first')).toBe('1. ☑ first');
+    expect(drawn('- [ ] call\n  - [x] find the number\n- buy')).toBe('[ ] call\n    [x] find the number\n• buy');
+    expect(drawn('1. [x] first')).toBe('1. [x] first');
   });
 
   it('draws everything else in a list item, each on a line of its own', () => {
@@ -36,8 +36,9 @@ describe('what a card says is drawn, all of it', () => {
   });
 
   it('breaks a line where it is broken', () => {
-    expect(drawn('one  \ntwo')).toBe(drawn('one\ntwo'));
-    expect(drawn('one\\\ntwo')).toBe(drawn('one\ntwo'));
+    // Under it, with no empty line between.
+    for (const md of ['one  \ntwo', 'one\\\ntwo', 'one\ntwo', '> one\n> two']) expect(drawn(md)).toBe('one\ntwo');
+    expect(drawn('a **b**\n**c** d\n\n# e')).toBe('a b\nc d\n\ne');
     expect(drawn('- one  \n  two')).toBe('• one\ntwo');
   });
 

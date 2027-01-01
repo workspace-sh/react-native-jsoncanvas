@@ -173,20 +173,17 @@ function inlineSegments(nodes: PhrasingContent[], baseStyle: SegmentStyle): Text
   const raw: TextSegment[] = [];
   walkInline(nodes, baseStyle, raw);
 
-  // Split segments that contain newlines into separate segments
-  const result: TextSegment[] = [];
+  // A line for each line break, and a blank one only where there are two in a row.
+  const lines: TextSegment[][] = [[]];
   for (const seg of raw) {
-    if (seg.text.includes('\n')) {
-      const parts = seg.text.split('\n');
-      for (let i = 0; i < parts.length; i++) {
-        if (parts[i]) result.push({text: parts[i], style: seg.style});
-        if (i < parts.length - 1) result.push({text: '', style: {...seg.style, isBlank: true}});
-      }
-    } else {
-      result.push(seg);
-    }
+    seg.text.split('\n').forEach((part, i) => {
+      if (i > 0) lines.push([]);
+      if (part) lines[lines.length - 1].push({text: part, style: seg.style});
+    });
   }
-  return joinedRuns(result, baseStyle);
+  // A break at the very end has no line after it.
+  if (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
+  return lines.flatMap(line => joinedRuns(line.length > 0 || lines.length === 1 ? line : [{text: '', style: {...baseStyle, isBlank: true}}], baseStyle));
 }
 
 /**
@@ -205,9 +202,9 @@ function joinedRuns(runs: TextSegment[], block: SegmentStyle): TextSegment[] {
 /** How far in each list inside a list is. Spaces, as a paragraph's text has no margins of its own. */
 const INSIDE = '    ';
 
-/** What goes before a list item: its number or bullet, and for a task whether it's done. */
+/** What goes before a list item: its number or bullet, and for a task whether it's done, as it's written: not every system's fonts have a box. */
 function markerOf(list: List, item: ListItem, index: number): string {
-  const task = typeof item.checked === 'boolean' ? (item.checked ? '☑ ' : '☐ ') : '';
+  const task = typeof item.checked === 'boolean' ? (item.checked ? '[x] ' : '[ ] ') : '';
   if (list.ordered) return `${(list.start ?? 1) + index}. ${task}`;
   return task || '• ';
 }
