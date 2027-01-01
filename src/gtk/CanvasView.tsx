@@ -23,8 +23,8 @@ import {
   useState,
   type Ref,
 } from 'react';
-import { cursorFor } from '../renderer/editing/hits.js';
-import { useCanvasDocument } from '../renderer/editing/useCanvasDocument.js';
+import { cursorFor } from '../core/hits.js';
+import { useCanvasDocument } from '../core/useCanvasDocument.js';
 import {
   canvasModel,
   drawCanvas,

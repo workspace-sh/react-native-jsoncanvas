@@ -43,9 +43,9 @@ import {
   type Written,
 } from '../../core';
 import {textCardHeight} from '../textCardHeight';
-import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from './hits';
+import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from '../../core/hits';
 import {frameOf, setFrameValues, type CanvasEditingState, type CanvasEditor, type CanvasFeedback, type Drawing, type Lifting} from './types';
-import type {useCanvasDocument} from './useCanvasDocument';
+import type {useCanvasDocument} from '../../core/useCanvasDocument';
 
 /** A second tap this soon after the one that selected a card is a double-tap: it zooms (RNGH's own wait between taps). */
 const DOUBLE_TAP_MS = 500;

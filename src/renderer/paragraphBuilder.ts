@@ -11,7 +11,7 @@
 
 import {Skia, TextDecoration} from 'react-native-skia';
 import type {SkParagraph, SkTextStyle, SkColor} from 'react-native-skia';
-import {paragraphRuns, type TextSegment, type SegmentStyle} from './markdown';
+import {paragraphRuns, type TextSegment, type SegmentStyle} from '../core/markdown';
 import {SYSTEM_FONT} from './typography';
 import {getLinkColor, getMutedTextColor, getTextColor, type ColorScheme} from './theme';
 
