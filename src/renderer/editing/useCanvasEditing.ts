@@ -6,6 +6,7 @@ import {
   addCard,
   addTextCard,
   bringToFront,
+  cardAt,
   changeCard,
   changeLine,
   colorCard,
@@ -42,9 +43,9 @@ import {
   type Written,
 } from '../../core';
 import {textCardHeight} from '../textCardHeight';
-import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from './hits';
+import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from '../../core/hits';
 import {frameOf, setFrameValues, type CanvasEditingState, type CanvasEditor, type CanvasFeedback, type Drawing, type Lifting} from './types';
-import type {useCanvasDocument} from './useCanvasDocument';
+import type {useCanvasDocument} from '../../core/useCanvasDocument';
 
 /** A second tap this soon after the one that selected a card is a double-tap: it zooms (RNGH's own wait between taps). */
 const DOUBLE_TAP_MS = 500;
@@ -115,6 +116,8 @@ interface Options {
   leftInset: () => number;
   /** A card that isn't text was double-clicked. */
   onNodeOpen?: (node: CanvasNode) => void;
+  /** A card was tapped or clicked while the canvas is only read. True when the host did something with it. */
+  onNodePress?: (node: CanvasNode) => boolean;
   /** The camera stays where the writing left it: keep that as the reader's place. */
   placeKept: () => void;
   /** The canvas was pressed: the keyboard is its from here. */
@@ -122,7 +125,7 @@ interface Options {
 }
 
 /** Selecting, moving, resizing and writing cards, and the gestures for it. Everything it changes goes through `doc`. */
-export function useCanvasEditing({editable, doc, camera, viewport, minScale, insets, animateCamera, cameraMoved, onEditingChange, onFeedback, mouse, doubleClickMs, leftInset, placeKept, onNodeOpen, onPressed}: Options) {
+export function useCanvasEditing({editable, doc, camera, viewport, minScale, insets, animateCamera, cameraMoved, onEditingChange, onFeedback, mouse, doubleClickMs, leftInset, placeKept, onNodeOpen, onNodePress, onPressed}: Options) {
   const {document, current, handOut, draw} = doc;
   const [selectedId, setSelected] = useState<string | null>(null);
   const [lineId, setLineId] = useState<string | null>(null);
@@ -515,6 +518,12 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const lastClick = useRef({at: -Infinity, x: 0, y: 0});
   const opening = useRef(onNodeOpen);
   opening.current = onNodeOpen;
+  const pressing = useRef(onNodePress);
+  pressing.current = onNodePress;
+  /** When a tap, in a canvas being read, was last taken by the host. */
+  const taken = useRef(-Infinity);
+  /** The tap now is the second of two, and the host took the first: it's neither another press nor a double-tap to zoom. */
+  const tookTap = useCallback(() => Date.now() - taken.current < DOUBLE_TAP_MS, []);
   /** A second click in the same place, in the system's time for one: it writes in the card there, or makes one. True when it was taken. */
   const onSecondClick = useCallback((px: number, py: number, hit: CanvasNode | null, onLine: boolean): boolean => {
     const now = Date.now();
@@ -543,6 +552,12 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   const onTap = useCallback((px: number, py: number) => {
     const state = current();
     if (!state || session.current) return;
+    if (!editable) {
+      const s = camera.scale.value;
+      const card = tookTap() ? null : cardAt(state, (px - camera.translateX.value) / s, (py - camera.translateY.value) / s);
+      if (card && pressing.current?.(card)) taken.current = Date.now();
+      return;
+    }
     const now = Date.now();
     const second = now - lastTap.current.at < DOUBLE_TAP_MS;
     const before = lastTap.current.selected;
@@ -578,7 +593,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
       return;
     }
     if (hit || selectedRef.current !== null || lineRef.current !== null) select(hit?.id ?? null);
-  }, [current, camera, editable, addJoined, beginWriting, select, mouse, onSecondClick]);
+  }, [current, camera, editable, addJoined, beginWriting, select, mouse, onSecondClick, tookTap]);
 
   /** Where a mouse button went down, and that no drag was made of it: react-native-macos's taps end at 0, 0, and however far they went. */
   const click = useSharedValue({x: 0, y: 0, still: false});
@@ -914,6 +929,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     finishAt,
     editor,
     tapGesture,
+    tookTap,
     dragGesture,
   };
 }

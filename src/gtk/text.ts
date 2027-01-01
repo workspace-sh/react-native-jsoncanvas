@@ -9,7 +9,7 @@ import {
   paragraphRuns,
   parseToSegments,
   type SegmentStyle,
-} from '../renderer/markdown/index.js';
+} from '../core/markdown/index.js';
 
 /** The space inside a card's edges, as in the Skia renderer (`metrics.ts`). */
 export const PADDING = 12;

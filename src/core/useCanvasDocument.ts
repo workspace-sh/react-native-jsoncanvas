@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {createCanvasState, keepUnchanged, parseCanvas, serializeCanvas, type CanvasState} from '../../core';
+import {createCanvasState, keepUnchanged, parseCanvas, sameDocument, serializeCanvas, type CanvasDocument, type CanvasState} from './index';
 
 /** How many of its own versions a canvas remembers having handed out: more than a host saves behind. */
 const REMEMBERED = 50;
@@ -15,6 +15,15 @@ interface Held {
   opened: number;
   /** What was handed to the host and hasn't come back as `content` yet. */
   handedOut: string[];
+  /** The canvas as the host last had it, read or handed out. */
+  given: CanvasDocument | null;
+}
+
+/** The canvas's text, when the host hasn't got it as it is now: one that holds the same is no change, however its file is laid out. */
+function unsaved({state, given, content, handedOut}: Held): string | null {
+  if (!state || (given && sameDocument(state.document, given))) return null;
+  const text = serializeCanvas(state.document, content);
+  return text === (handedOut.at(-1) ?? content) ? null : text;
 }
 
 /**
@@ -40,9 +49,9 @@ export function useCanvasDocument(content: string, documentId: string | undefine
 
   const before = held.current;
   if (before?.state && before.documentId !== documentId && leaving.current?.()) {
-    const text = serializeCanvas(before.state.document, before.content);
+    const text = unsaved(before);
     const to = onChangeRef.current;
-    if (text !== (before.handedOut.at(-1) ?? before.content)) left.current.push(() => to?.(text));
+    if (text !== null) left.current.push(() => to?.(text));
   }
   const sameCanvas = before !== null && documentId !== undefined && before.documentId === documentId;
   if (before === null || before.documentId !== documentId || before.content !== content) {
@@ -64,6 +73,7 @@ export function useCanvasDocument(content: string, documentId: string | undefine
         revision: (before?.revision ?? 0) + 1,
         opened: (before?.opened ?? 0) + (sameCanvas ? 0 : 1),
         handedOut: [],
+        given: state?.document ?? null,
       };
     }
   }
@@ -78,8 +88,9 @@ export function useCanvasDocument(content: string, documentId: string | undefine
   const handOut = useCallback(() => {
     const now = held.current;
     if (!now?.state) return;
-    const text = serializeCanvas(now.state.document, now.content);
-    if (text === (now.handedOut.at(-1) ?? now.content)) return;
+    const text = unsaved(now);
+    if (text === null) return;
+    now.given = now.state.document;
     now.handedOut = [...now.handedOut, text].slice(-REMEMBERED);
     onChangeRef.current?.(text);
   }, []);

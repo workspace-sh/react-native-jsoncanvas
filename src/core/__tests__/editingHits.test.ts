@@ -1,5 +1,5 @@
-import {createCanvasState} from '../../core';
-import {cursorFor, deskWritingCamera, edgeScroll, grabAt, heldAt, pressedAt, pressMap, revealCamera, selectableAt, writingCamera} from '../editing/hits';
+import {createCanvasState} from '../index';
+import {cursorFor, deskWritingCamera, edgeScroll, grabAt, heldAt, pressedAt, pressMap, revealCamera, selectableAt, writingCamera} from '../hits';
 
 const text = (id: string, x: number, y: number) => ({id, type: 'text' as const, x, y, width: 100, height: 60, text: id});
 
