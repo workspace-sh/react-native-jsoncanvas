@@ -3,7 +3,7 @@ import {View, Text, Platform, StyleSheet, useColorScheme, useWindowDimensions, t
 import {GestureDetector, Gesture} from 'react-native-gesture-handler';
 import {useSharedValue, withDecay, cancelAnimation, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN} from 'react-native-worklets';
-import {cardAt, webPictures, type CanvasNode, type CanvasEdge} from '../core';
+import {cardAt, lineAt, webPictures, type CanvasNode, type CanvasEdge} from '../core';
 import {nodeContents} from './nodeContents';
 import {cameraActionForResize} from './keepCameraOnResize';
 import {fitCamera} from './fitCamera';
@@ -25,7 +25,8 @@ import {CanvasProvider} from './CanvasContext';
 import {useViewportCulling} from './useViewportCulling';
 import type {ImageNames} from './utils/fileNodeLabel';
 import {waitingFor, type RemoteImages} from './utils/remoteImages';
-import {heldAt} from './editing/hits';
+import {CanvasKeys, type CanvasKeysHandle} from './editing/CanvasKeys';
+import {heldAt, LINE_REACH, type cursorFor} from './editing/hits';
 import {useCanvasDocument} from './editing/useCanvasDocument';
 import {useCanvasEditing} from './editing/useCanvasEditing';
 import {TextEditorLayer} from './editing/TextEditorLayer';
@@ -177,6 +178,12 @@ interface Props {
    * bridge watches the window for them.
    */
   onNodeContextMenu?: (node: CanvasNode, press: NodeLongPress) => void;
+  /** As `onNodeContextMenu`, for a line, in a canvas that can be edited: it's selected. */
+  onLineContextMenu?: (line: CanvasEdge, at: {x: number; y: number}) => void;
+  /** As `onNodeContextMenu`, for empty canvas, in one that can be edited: where a new card can go (`editor.add` takes the point). */
+  onCanvasContextMenu?: (at: {x: number; y: number}) => void;
+  /** A card that isn't text was double-clicked, in a canvas that can be edited (the Mac): a host opens its file, or names the group. */
+  onNodeOpen?: (node: CanvasNode) => void;
   /**
    * A strip along the view's left edge, in points, where a drag doesn't pan
    * the canvas but is left to the system: iOS's swipe back, when the canvas
@@ -201,7 +208,10 @@ interface Props {
   /**
    * The canvas can be edited: a tap selects a card, a drag on it moves it
    * (on its corners, resizes it), a tap on it again writes in it, and a long
-   * press on empty canvas adds a card. Everything else is as without it.
+   * press on empty canvas adds a card. On the Mac a press selects a card and
+   * a drag from it moves it, a double-click writes in it, or adds a card on
+   * empty canvas, and the keyboard does what it does elsewhere: Delete,
+   * Return, Escape, the arrows, ⌘D. Everything else is as without it.
    * Off by default, and off for a file that can't be written to: then
    * nothing can be selected.
    */
@@ -283,7 +293,7 @@ const CAMERA_ANIM_DURATION_MS = 300;
  * break rendering). Content changes flow through React reconciliation via
  * useMemo/useLayoutEffect on the content prop.
  */
-export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
+export function CanvasView({content, basePath, initialViewState, onViewStateChange, onReady, doubleTapMaxDelayMs, minimap = 'bottom-right', minimapBottomInset = 0, safeAreaInsets, leftOverlayWidth, minimapBackground, minimapCornerRadius, minimapSize, imageNames = 'onReveal', remoteImages, onNodeLongPress, onNodeContextMenu, onLineContextMenu, onCanvasContextMenu, onNodeOpen, systemEdge = 0, fitMargin = 0, documentId, editable = false, onChange, onEditingChange, onFeedback, renderTextEditor, editingInsets = NO_INSETS, selectionColor = '#0A84FF'}: Props) {
   // `useWindowDimensions` returns the whole application window — on desktop
   // that includes the sidebar pane that sits to the left of the canvas
   // viewport. Computing "centre" against full-window dimensions lands the
@@ -658,9 +668,14 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     [translateX, translateY, scale],
   );
   const viewport = useMemo(() => ({width: viewportWidth, height: viewportHeight}), [viewportWidth, viewportHeight]);
+  const leftInset = useCallback(() => leftOverlayWidth?.value ?? 0, [leftOverlayWidth]);
+  const placeKept = useCallback(() => saveViewState(), [saveViewState]);
+  const keys = useRef<CanvasKeysHandle>(null);
+  const onPressed = useCallback(() => keys.current?.focus(), []);
   const editing = useCanvasEditing({
     editable: editable && canvasState !== null, doc, camera, viewport, minScale: MIN_SCALE, insets: editingInsets,
     animateCamera: moveCamera, cameraMoved, onEditingChange, onFeedback,
+    mouse: Platform.OS === 'macos', doubleClickMs: doubleTapMaxDelayMs ?? 500, leftInset, placeKept, onNodeOpen, onPressed,
   });
   const editorRef = useRef(editing.editor);
   editorRef.current = editing.editor;
@@ -800,8 +815,8 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
       find,
       findStep,
       editor: {
-        addTextCard: () => editorRef.current.addTextCard(),
-        add: (card, size) => editorRef.current.add(card, size),
+        addTextCard: at => editorRef.current.addTextCard(at),
+        add: (card, size, at) => editorRef.current.add(card, size, at),
         change: (id, to) => editorRef.current.change(id, to),
         name: (id, name) => editorRef.current.name(id, name),
         write: id => editorRef.current.write(id),
@@ -813,6 +828,8 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         duplicate: id => editorRef.current.duplicate(id),
         remove: id => editorRef.current.remove(id),
         select: id => editorRef.current.select(id),
+        selectLine: id => editorRef.current.selectLine(id),
+        nudge: (dx, dy) => editorRef.current.nudge(dx, dy),
         undo: () => editorRef.current.undo(),
         redo: () => editorRef.current.redo(),
       },
@@ -910,7 +927,8 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         if (localX < overlayLeft) return;
         const wx = (localX - translateX.value) / scale.value;
         const wy = (localY - translateY.value) / scale.value;
-        handleDoubleTap(wx, wy);
+        // A card being written in stays the size its editor is.
+        if (writingBack.current === null) handleDoubleTap(wx, wy);
       },
     );
     return () => sub.remove();
@@ -942,6 +960,8 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     };
   }, []);
 
+  const [cursor, setCursor] = useState<ReturnType<typeof cursorFor>>('auto');
+  const {cursorAt} = editing;
   useEffect(() => {
     // A window point less `measureInWindow`'s origin landed on the wrong
     // card in Workspace on macOS 27, where that origin comes back negated.
@@ -990,10 +1010,11 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
           hoveredFileNodeIdRef.current = hitId;
           setHoveredFileNodeId(hitId);
         }
+        setCursor(insideCanvas ? cursorAt(localX, localY) : 'auto');
       },
     );
     return () => sub.remove();
-  }, [canvasState, translateX, translateY, scale, isPinching, leftOverlayWidth]);
+  }, [canvasState, translateX, translateY, scale, isPinching, leftOverlayWidth, cursorAt]);
 
   // Long-press, on a touch screen: tells the host (its own menu), or, with
   // none, reveals an image's name, as hovering does on the Mac. The name
@@ -1007,6 +1028,11 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
     const wy = (y - translateY.value) / scale.value;
     return canvasState ? heldAt(canvasState, wx, wy, scale.value, editable) : null;
   }, [canvasState, translateX, translateY, scale, editable]);
+  /** The line at a point in the view. */
+  const lineUnder = useCallback(
+    (x: number, y: number): CanvasEdge | null => (canvasState ? lineAt(canvasState, (x - translateX.value) / scale.value, (y - translateY.value) / scale.value, LINE_REACH / scale.value) : null),
+    [canvasState, translateX, translateY, scale],
+  );
   /** A press on `node` at a point in the view, as a host is told it. */
   const pressOn = useCallback((node: CanvasNode, x: number, y: number): NodeLongPress | null => {
     if (!canvasState) return null;
@@ -1060,7 +1086,12 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
   // listens), less the canvas's place in the window.
   const onNodeContextMenuRef = useRef(onNodeContextMenu);
   onNodeContextMenuRef.current = onNodeContextMenu;
+  const onLineContextMenuRef = useRef(onLineContextMenu);
+  onLineContextMenuRef.current = onLineContextMenu;
+  const onCanvasContextMenuRef = useRef(onCanvasContextMenu);
+  onCanvasContextMenuRef.current = onCanvasContextMenu;
   const wantsContextClicks = onNodeContextMenu !== undefined;
+  const isWriting = editing.writing !== null;
   useEffect(() => {
     const source = scrollWheelEvents ?? jsonCanvasGestureEvents;
     if (!source || !wantsContextClicks) return;
@@ -1076,16 +1107,26 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
         y -= origin.y;
         if (x < (leftOverlayWidth?.value ?? 0) || y < 0 || x > origin.width || y > origin.height) return;
       }
-      const host = onNodeContextMenuRef.current;
+      // A card being written in has its text's own menu.
+      if (isWriting) return;
       const hit = nodeAt(x, y);
+      if (editable) {
+        // What the menu is for is seen: the card, or the line, is selected under it.
+        keys.current?.focus();
+        const line = hit ? null : lineUnder(x, y);
+        if (line) editorRef.current.selectLine(line.id);
+        else editorRef.current.select(hit?.id ?? null);
+        if (line) onLineContextMenuRef.current?.(line, {x, y});
+        else if (!hit) onCanvasContextMenuRef.current?.({x, y});
+      }
       const press = hit ? pressOn(hit, x, y) : null;
-      if (host && hit && press) host(hit, press);
+      if (hit && press) onNodeContextMenuRef.current?.(hit, press);
     });
     return () => {
       sub.remove();
       if (isLibraryBridge) setContextClickTracking(false);
     };
-  }, [wantsContextClicks, nodeAt, pressOn, leftOverlayWidth]);
+  }, [wantsContextClicks, nodeAt, lineUnder, pressOn, leftOverlayWidth, editable, isWriting]);
   const hideRevealed = useCallback(() => {
     if (Platform.OS === 'macos') return; // the Mac's chip follows the pointer
     hoveredFileNodeIdRef.current = null;
@@ -1376,9 +1417,9 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
 
   return (
     <CanvasProvider value={contextValue}>
-      <View style={styles.root}>
+      <CanvasKeys ref={keys} editor={editing.editor} enabled={editable} style={styles.root}>
       <GestureDetector gesture={gesture}>
-        <View ref={canvasViewRef} style={styles.root} onLayout={onLayout} collapsable={false}>
+        <View ref={canvasViewRef} style={cursor === 'auto' ? styles.root : [styles.root, {cursor} as object]} onLayout={onLayout} collapsable={false}>
           <SkiaCanvasLayer
             allNodes={visibleNodes}
             edges={visibleEdges}
@@ -1433,7 +1474,7 @@ export function CanvasView({content, basePath, initialViewState, onViewStateChan
           onFinish={editing.editor.finishWriting}
         />
       )}
-      </View>
+      </CanvasKeys>
     </CanvasProvider>
   );
 }

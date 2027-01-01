@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {Keyboard, Pressable, StyleSheet, TextInput} from 'react-native';
+import {Keyboard, Platform, Pressable, StyleSheet, TextInput} from 'react-native';
 import Animated, {useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
 import {NODE} from '../metrics';
 import {getNodeColors, getTextColor, type ColorScheme} from '../theme';
@@ -9,7 +9,7 @@ import type {Writing} from './useCanvasEditing';
 /** The size of a card's body text, in the canvas's units. */
 const BODY = 13;
 /** The least size text is written at, on screen: a card too wide for the screen is written in narrower than it is. */
-const READABLE = 15;
+const READABLE = Platform.OS === 'macos' ? 11 : 15;
 
 /**
  * The card being written in: an editor over its place on the canvas, as wide

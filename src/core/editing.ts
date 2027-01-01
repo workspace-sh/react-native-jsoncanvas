@@ -133,14 +133,14 @@ export function movesWith(state: CanvasState, nodeId: string): CanvasNode[] {
   return [node, ...state.getNodesInViewport(node).filter(inside)];
 }
 
-/** Move a card by (dx, dy), and with a group what's in it: one step. */
-export function moveBy(state: CanvasState, nodeId: string, dx: number, dy: number): void {
+/** Move a card by (dx, dy), and with a group what's in it: one step, and one with the last of the same `step`. */
+export function moveBy(state: CanvasState, nodeId: string, dx: number, dy: number, step?: string): void {
   const x = Math.round(dx);
   const y = Math.round(dy);
   if (x === 0 && y === 0) return;
   state.transact(() => {
     for (const node of movesWith(state, nodeId)) state.moveNode(node.id, Math.round(node.x + x), Math.round(node.y + y));
-  });
+  }, step);
 }
 
 /** Put a card at `frame`, its place and its size: one step. */

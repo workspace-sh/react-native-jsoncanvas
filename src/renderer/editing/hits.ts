@@ -2,6 +2,8 @@ import {cardAt, type CanvasNode, type CanvasState, type EdgeSide, type Rect, typ
 
 /** How near a group's edge a tap is on the group, in points on screen: further in is the canvas in it. */
 const GROUP_EDGE = 14;
+/** How near a tap counts as on a line, in points. */
+export const LINE_REACH = 14;
 /** How far outside a card's corner its handle reaches, in points: a 44-point target around it. */
 const HANDLE_REACH = 24;
 
@@ -34,6 +36,45 @@ export function selectableAt(state: CanvasState, x: number, y: number, scale: nu
  */
 export function heldAt(state: CanvasState, x: number, y: number, scale: number, editable: boolean): CanvasNode | null {
   return editable ? selectableAt(state, x, y, scale) : cardAt(state, x, y);
+}
+
+/** The cards as a press finds them on the UI thread: five numbers each (place, size, and the width of a group's label, or -1 for a card), in the file's order. */
+export type PressMap = number[];
+
+export function pressMap(nodes: CanvasNode[]): PressMap {
+  return nodes.flatMap(n => [n.x, n.y, n.width, n.height, n.type === 'group' ? (n.label ? Math.min(n.width, labelWidth(n.label)) : 0) : -1]);
+}
+
+/**
+ * Which card a press at a point is on, by its place in the map, or -1: what
+ * `selectableAt` finds there, known without leaving the UI thread. A mouse
+ * moves a card with the press that selects it, and a drag can't wait.
+ */
+export function pressedAt(map: PressMap, x: number, y: number, scale: number): number {
+  'worklet';
+  const edge = GROUP_EDGE / scale;
+  let group = -1;
+  let least = Infinity;
+  for (let i = map.length / 5 - 1; i >= 0; i--) {
+    const left = map[i * 5]!;
+    const top = map[i * 5 + 1]!;
+    const right = left + map[i * 5 + 2]!;
+    const bottom = top + map[i * 5 + 3]!;
+    const label = map[i * 5 + 4]!;
+    if (label < 0) {
+      if (x >= left && x <= right && y >= top && y <= bottom) return i;
+      continue;
+    }
+    const outside = x < left - edge || y < top - edge || x > right + edge || y > bottom + edge;
+    const deepInside = x > left + edge && y > top + edge && x < right - edge && y < bottom - edge;
+    const onLabel = label > 0 && x >= left && x <= left + label && y <= top && y >= top - LABEL_HEIGHT;
+    const area = (right - left) * (bottom - top);
+    if ((onLabel || (!outside && !deepInside)) && area <= least) {
+      least = area;
+      group = i;
+    }
+  }
+  return group;
 }
 
 /** A group's label stands on its top edge: about this high, with the gap. */
@@ -122,21 +163,22 @@ export function edgeScroll(at: number, from: number, to: number, ms: number): nu
 export function revealCamera(
   card: Rect,
   now: {tx: number; ty: number; s: number},
-  area: {width: number; top: number; bottom: number},
+  area: {width: number; top: number; bottom: number; left?: number},
   minScale: number,
 ): {tx: number; ty: number; s: number} | null {
   const margin = 20;
-  const width = area.width - margin * 2;
+  const from = area.left ?? 0;
+  const width = area.width - from - margin * 2;
   const height = area.bottom - area.top - margin * 2;
   if (width <= 0 || height <= 0) return null;
   const s = Math.max(minScale, Math.min(now.s, width / card.width, height / card.height));
   // Zoomed about the middle of what's seen, so the rest stays where it was.
-  const midX = area.width / 2;
+  const midX = (from + area.width) / 2;
   const midY = (area.top + area.bottom) / 2;
   const left = midX - ((midX - now.tx) / now.s - card.x) * s;
   const top = midY - ((midY - now.ty) / now.s - card.y) * s;
-  const within = (at: number, size: number, from: number, room: number) => Math.max(from, Math.min(at, from + room - size));
-  const tx = within(left, card.width * s, margin, width) - card.x * s;
+  const within = (at: number, size: number, start: number, room: number) => Math.max(start, Math.min(at, start + room - size));
+  const tx = within(left, card.width * s, from + margin, width) - card.x * s;
   const ty = within(top, card.height * s, area.top + margin, height) - card.y * s;
   return s === now.s && Math.abs(tx - now.tx) < 0.5 && Math.abs(ty - now.ty) < 0.5 ? null : {tx, ty, s};
 }
@@ -155,4 +197,36 @@ export function writingCamera(card: Rect, area: {width: number; top: number; bot
     ty: area.top + down - card.y * s,
     s,
   };
+}
+
+/** The least size a card's body text is written at on a desktop, as a part of its full size. */
+const LEAST_WRITING_SCALE = 0.85;
+
+/**
+ * Where the camera is for a card to be written in where there's no keyboard
+ * to make room for: where it is now, if all of the card is in sight and its
+ * text can be read. Zoomed out further than that, in to its full size.
+ */
+export function deskWritingCamera(
+  card: Rect,
+  now: {tx: number; ty: number; s: number},
+  area: {width: number; top: number; bottom: number; left: number},
+  minScale: number,
+): {tx: number; ty: number; s: number} {
+  let from = now;
+  if (now.s < LEAST_WRITING_SCALE) {
+    // In about the card's own middle, so it stays under the pointer.
+    const x = card.x + card.width / 2;
+    const y = card.y + card.height / 2;
+    from = {tx: now.tx + x * (now.s - 1), ty: now.ty + y * (now.s - 1), s: 1};
+  }
+  return revealCamera(card, from, area, minScale) ?? from;
+}
+
+/** The pointer's shape over a selected card: what a drag from there would do. */
+export function cursorFor(grab: Grab | null): 'auto' | 'crosshair' | 'nwse-resize' | 'nesw-resize' {
+  if (isSide(grab)) return 'crosshair';
+  if (grab === 'top-left' || grab === 'bottom-right') return 'nwse-resize';
+  if (grab === 'top-right' || grab === 'bottom-left') return 'nesw-resize';
+  return 'auto';
 }
