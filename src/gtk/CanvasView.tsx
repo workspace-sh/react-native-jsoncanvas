@@ -44,6 +44,7 @@ import {
 import { usePictures } from './pictures.js';
 import { BODY_SIZE, PADDING } from './text.js';
 import {
+  CLICK_REACH,
   useCanvasEditing,
   type CanvasEditingState,
   type CanvasEditor,
@@ -237,6 +238,8 @@ export function CanvasView({
   const camera = useRef<Camera | null>(null);
   /** Camera as it was when the current gesture began. */
   const gestureOrigin = useRef<Camera | null>(null);
+  /** Whether the press now held, or the last one, went further than a click's. */
+  const dragged = useRef(false);
   const pointer = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   /**
    * The restored camera, consumed by the first draw.
@@ -740,8 +743,10 @@ export function CanvasView({
             />
             <GtkGestureClick
               onReleased={(presses, x, y, self) => {
+                // The end of a drag round the canvas is no click.
+                if (dragged.current) return;
                 if (presses === 2) edits.onDoubleClick(x, y);
-                else if (presses === 1 && isFinger(self)) edits.onTap(x, y);
+                else if (presses === 1) edits.onClick(x, y, isFinger(self));
               }}
             />
             <GtkGestureClick
@@ -787,6 +792,7 @@ export function CanvasView({
             />
             <GtkGestureDrag
               onDragBegin={(x, y, self) => {
+                dragged.current = false;
                 areaRef.current?.grabFocus();
                 if (edits.onPress(x, y, isFinger(self))) {
                   watchEdges();
@@ -795,6 +801,8 @@ export function CanvasView({
                 gestureOrigin.current = camera.current;
               }}
               onDragUpdate={(offsetX, offsetY) => {
+                if (Math.hypot(offsetX, offsetY) >= CLICK_REACH)
+                  dragged.current = true;
                 edits.onDrag(offsetX, offsetY);
                 const origin = gestureOrigin.current;
                 if (origin === null) return;

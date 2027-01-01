@@ -141,7 +141,7 @@ const ALIGN_REACH = 6;
 /** The most cards one is lined up with. */
 const ALIGN_WITH = 80;
 /** A press that goes no further than this, in pixels, is a click. */
-const CLICK_REACH = 3;
+export const CLICK_REACH = 3;
 
 interface Session extends Written {
   /** Where the camera was before, and where it went for this, when it had to go anywhere. */
@@ -835,17 +835,6 @@ export function useCanvasEditing({
     [camera, viewport, moveCamera, follow],
   );
 
-  /** A finger lifted where it went down. */
-  const onTap = useCallback(
-    (x: number, y: number): void => {
-      if (!editable) return;
-      const hit = grabbing(x, y)?.card ?? null;
-      if (hit) setSelectedId(hit.id);
-      else selectLineAt(x, y);
-    },
-    [editable, grabbing, selectLineAt, setSelectedId],
-  );
-
   /** The card a press at a point is on, whether or not it can be changed. */
   const cardUnder = useCallback(
     (x: number, y: number): CanvasNode | null => {
@@ -867,13 +856,31 @@ export function useCanvasEditing({
     [onActivate, editable, beginWriting],
   );
 
+  /** A click: in a canvas that's only viewed it opens the card there. A finger selects as it's lifted; a mouse has as it pressed. */
+  const onClick = useCallback(
+    (x: number, y: number, finger: boolean): void => {
+      if (!editable) {
+        const hit = cardUnder(x, y);
+        if (hit !== null) open(hit);
+        return;
+      }
+      if (!finger) return;
+      const hit = grabbing(x, y)?.card ?? null;
+      if (hit) setSelectedId(hit.id);
+      else selectLineAt(x, y);
+    },
+    [editable, cardUnder, open, grabbing, selectLineAt, setSelectedId],
+  );
+
   /** Opens the card there, or makes one. */
   const onDoubleClick = useCallback(
     (x: number, y: number): void => {
+      // Only viewed, its first click has opened it.
+      if (!editable) return;
       held.current = null;
       const hit = cardUnder(x, y);
       if (hit !== null) open(hit);
-      else if (editable && lineUnder(x, y) === null) addAt({ x, y });
+      else if (lineUnder(x, y) === null) addAt({ x, y });
     },
     [cardUnder, open, editable, addAt, lineUnder],
   );
@@ -953,7 +960,7 @@ export function useCanvasEditing({
     onDrag,
     onDrop,
     onFrame,
-    onTap,
+    onClick,
     onDoubleClick,
     onMenu,
     open,
