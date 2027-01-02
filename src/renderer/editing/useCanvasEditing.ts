@@ -1,4 +1,5 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Keyboard} from 'react-native';
 import {Gesture} from 'react-native-gesture-handler';
 import {useFrameCallback, useSharedValue, withTiming, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
@@ -15,6 +16,7 @@ import {
   connectToNew,
   duplicate,
   endWritten,
+  followWords,
   freePlace,
   inLine,
   keepWritten,
@@ -24,6 +26,7 @@ import {
   movesWith,
   NEW_CARD_SIZE,
   NEW_TEXT_CARD,
+  ON_THE_WAY_MS,
   newCardAt,
   newCardBeside,
   resizedBy,
@@ -43,7 +46,7 @@ import {
   type Written,
 } from '../../core';
 import {textCardHeight} from '../textCardHeight';
-import {cursorFor, deskWritingCamera, dotAt, edgeScroll, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from '../../core/hits';
+import {cursorFor, deskWritingCamera, dotAt, edgeScroll, followingCamera, grabAt, isSide, LINE_REACH, pressedAt, pressMap, revealCamera, selectableAt, writingCamera, type Grab, type PressMap} from '../../core/hits';
 import {frameOf, setFrameValues, type CanvasEditingState, type CanvasEditor, type CanvasFeedback, type Drawing, type Lifting} from './types';
 import type {useCanvasDocument} from '../../core/useCanvasDocument';
 
@@ -64,7 +67,12 @@ const HAND_OUT_MS = 300;
 
 /** What a text being written is known by: the card, and where the canvas was before. */
 export interface Writing {
+  /** Which writing it is: the editor is one and the same for as long as it lasts. */
+  n: number;
+  /** The card it's in: another one, once the words are in another (`followWords`). */
   nodeId: string;
+  /** The editor is on its way to that card, which isn't drawn until it's there. */
+  onTheWay: boolean;
   /** Where the camera goes for it, and stays while it's written in. */
   at: {tx: number; ty: number; s: number};
   /** Where it was before, and goes back to. */
@@ -88,6 +96,10 @@ interface Session extends Written {
   drawn: number;
   /** Ended, and the editor hasn't said yet what it shows: it's waited for too. */
   asked: boolean;
+  /** The camera is where it went for this. */
+  there: boolean;
+  /** Until the editor is at the card its words went to. */
+  way: ReturnType<typeof setTimeout> | null;
 }
 
 interface Options {
@@ -136,6 +148,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
   }, []);
   const [writing, setWriting] = useState<Writing | null>(null);
   const session = useRef<Session | null>(null);
+  const writings = useRef(0);
 
   // ---------- What the drawing and the gestures share ----------
 
@@ -246,6 +259,33 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (to) animateCamera(to.tx, to.ty, to.s);
   }, [current, revealed, camera, animateCamera]);
 
+  /** The words are in another card than they were: the editor goes there, and the camera only as far as it has to. */
+  const goWithWords = useCallback(() => {
+    const s = session.current;
+    if (!s || s.endedAt !== null) return;
+    const card = {...s.card, height: Math.max(s.card.height, textCardHeight(s.text, s.card.width))};
+    const {viewport: v, insets: i} = viewRef.current;
+    const now = mouse && s.there ? {tx: camera.translateX.value, ty: camera.translateY.value, s: camera.scale.value} : s.at;
+    const keyboard = mouse ? 0 : Keyboard.metrics()?.height ?? 0;
+    const to = followingCamera(card, now, {width: v.width, top: i.top, bottom: v.height - keyboard - i.bottom, left: leftInset()});
+    setSelectedId(s.nodeId);
+    setWriting(w => w && {...w, nodeId: s.nodeId, card, at: to, onTheWay: true});
+    if (s.way) clearTimeout(s.way);
+    s.way = setTimeout(() => setWriting(w => w && {...w, onTheWay: false}), ON_THE_WAY_MS);
+    // The card they left has the other's words now.
+    draw();
+    if (to === now) return;
+    s.at = to;
+    animateCamera(to.tx, to.ty, to.s);
+  }, [camera, mouse, leftInset, draw, animateCamera, setSelectedId]);
+
+  // What came in from another device has the words somewhere else.
+  useLayoutEffect(() => {
+    const s = session.current;
+    const state = current();
+    if (s && s.endedAt === null && state && followWords(state, s)) goWithWords();
+  }, [document, current, goWithWords]);
+
   /** The text as it's written so far, into the document. */
   const keepText = useCallback(() => {
     const s = session.current;
@@ -253,8 +293,10 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     if (!s || !state) return;
     if (s.timer) clearTimeout(s.timer);
     s.timer = null;
+    const was = s.nodeId;
     keepWritten(state, s, textCardHeight);
-  }, [current]);
+    if (s.nodeId !== was) goWithWords();
+  }, [current, goWithWords]);
 
   // Another canvas is about to take this one's place: what's being written belongs to this one.
   const {leaving} = doc;
@@ -262,6 +304,7 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     const s = session.current;
     if (!s) return false;
     const state = current();
+    if (s.way) clearTimeout(s.way);
     if (s.endedAt === null && state) {
       if (s.timer) clearTimeout(s.timer);
       endWritten(state, s, textCardHeight);
@@ -280,12 +323,21 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
       ? deskWritingCamera(node, back, {width: v.width, top: i.top, bottom: v.height - i.bottom, left: leftInset()}, minScale)
       // The keyboard is about half of a phone upright; the editor keeps to what it leaves.
       : writingCamera(node, {width: v.width, top: i.top, bottom: v.height * 0.55});
-    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, at: to, timer: null, endedAt: null, drawn: -1, asked: false};
+    session.current = {nodeId, card: node, text: node.text, base: node.text, isNew, back, at: to, timer: null, endedAt: null, drawn: -1, asked: false, there: false, way: null};
+    const begun = session.current;
     const there = to.tx === back.tx && to.ty === back.ty && to.s === back.s;
-    setWriting({nodeId, text: node.text, card: node, at: to, back, shown: there});
+    begun.there = there;
+    writings.current += 1;
+    const n = writings.current;
+    setWriting({n, nodeId, onTheWay: false, text: node.text, card: node, at: to, back, shown: there});
     cameraMoved();
     // There, or stopped on the way: never seen, the editor couldn't take the keyboard either.
-    if (!there) animateCamera(to.tx, to.ty, to.s, () => setWriting(w => (w?.nodeId === nodeId ? {...w, shown: true} : w)));
+    if (!there) {
+      animateCamera(to.tx, to.ty, to.s, () => {
+        begun.there = true;
+        setWriting(w => (w?.n === n ? {...w, shown: true} : w));
+      });
+    }
   }, [current, editable, camera, animateCamera, cameraMoved, setSelectedId, mouse, leftInset, minScale]);
 
   const onChangeText = useCallback((text: string) => {
@@ -345,6 +397,9 @@ export function useCanvasEditing({editable, doc, camera, viewport, minScale, ins
     s.timer = null;
     const state = current();
     setSelectedId(state && !endWritten(state, s, textCardHeight) ? null : s.nodeId);
+    // Drawn again before the editor over it goes.
+    if (s.way) clearTimeout(s.way);
+    setWriting(w => (w?.onTheWay ? {...w, onTheWay: false} : w));
     const shown = reader.current?.();
     const ended = canvas.current;
     s.asked = shown !== undefined;

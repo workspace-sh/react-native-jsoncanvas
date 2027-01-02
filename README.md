@@ -182,6 +182,11 @@ One view can go from canvas to canvas: give each its own `documentId`, and an
 `redo`. A card or a line is selected, never both: `onEditingChange` says which. `renderTextEditor` puts the host's own editor in a card; one that can read out what it shows puts that in `reader`, and is checked against as the writing ends.
 
 Fields the format doesn't name are kept, and a new card left empty goes away.
+A card changed elsewhere while it's being written in keeps both texts. A host
+that merges two people's versions itself can put one's text in a card of its
+own, whose id is the first card's followed by `-` and eight hexadecimal digits:
+the writing then goes on in whichever of them has its words, and the editor goes
+to that card. It stays the same editor: its caret, selection and keyboard stay.
 The changes are pure functions in `src/core/editing.ts`, with no React, for
 any renderer to use.
 

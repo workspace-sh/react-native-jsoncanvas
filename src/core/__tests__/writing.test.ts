@@ -2,7 +2,7 @@ import {createCanvasState} from '../canvas-state';
 import {addTextCard} from '../editing';
 import {serializeCanvas} from '../serialization';
 import type {CanvasNode} from '../types';
-import {endWritten, keepWritten, takeShown, writingStep, type Written} from '../writing';
+import {endWritten, followWords, keepWritten, ON_THE_WAY_MS, onTheWay, takeShown, writingStep, type Written} from '../writing';
 
 const heightOf = (text: string) => 20 + text.split('\n').length * 20;
 const card = (id: string, text: string): CanvasNode => ({id, type: 'text', x: 0, y: 0, width: 200, height: 60, text});
@@ -82,11 +82,69 @@ describe('what an editor shows, once the writing is over', () => {
     expect(old.texts()).toEqual(['Here before', '']);
   });
 
+  describe('a merge put the two people’s words in two cards meanwhile', () => {
+    /** As a host gives it back: the same canvas, read again. */
+    const merged = (nodes: CanvasNode[]) => createCanvasState({nodes, edges: []});
+    const mine = (id: string) => ({...card(id, 'Milk'), y: 80});
+
+    test('the writing goes on in the card with its words, and makes no other', () => {
+      const {written} = writing('Milk', false);
+      const state = merged([card('b', 'Theirs'), mine('b-0123abcd')]);
+      written.text = 'Milk and eggs';
+      keepWritten(state, written, heightOf);
+      expect((state.document.nodes ?? []).map(n => (n.type === 'text' ? [n.id, n.text] : n.type))).toEqual([['b', 'Theirs'], ['b-0123abcd', 'Milk and eggs']]);
+      expect(written.nodeId).toBe('b-0123abcd');
+      // The other way round, once the devices have settled which was first.
+      const again = merged([card('b', 'Milk and eggs'), {...mine('b-89abcdef'), text: 'Theirs'} as CanvasNode]);
+      written.text = 'Milk, eggs';
+      keepWritten(again, written, heightOf);
+      expect((again.document.nodes ?? []).map(n => (n.type === 'text' ? [n.id, n.text] : n.type))).toEqual([['b', 'Milk, eggs'], ['b-89abcdef', 'Theirs']]);
+    });
+
+    test('told as soon as it comes in, and only once', () => {
+      const {written} = writing('Milk', false);
+      const state = merged([card('b', 'Theirs'), mine('b-0123abcd')]);
+      expect(followWords(state, written)).toBe(true);
+      expect(written).toMatchObject({nodeId: 'b-0123abcd', text: 'Milk', base: 'Milk', card: {y: 80}});
+      expect(followWords(state, written)).toBe(false);
+      // Still where they were: nothing to follow.
+      expect(followWords(merged([card('b-0123abcd', 'Milk')]), written)).toBe(false);
+    });
+
+    test('a card that only says the same is somebody else’s', () => {
+      const {written} = writing('Milk', false);
+      const state = merged([card('b', 'Theirs'), mine('b2'), mine('c-0123abcd')]);
+      written.text = 'Milk and eggs';
+      keepWritten(state, written, heightOf);
+      expect((state.document.nodes ?? []).map(n => (n.type === 'text' ? n.text : n.type))).toEqual(['Theirs', 'Milk', 'Milk', 'Milk and eggs']);
+    });
+  });
+
   test('changed on another device meanwhile: both are kept', () => {
     const {state, written, texts} = writing('Milk', false);
     endWritten(state, written, heightOf);
     state.updateTextNodeText('b', 'Theirs');
     expect(takeShown(state, written, 'Milk and eggs', heightOf)).toBe(true);
     expect(texts()).toEqual(['Here before', 'Theirs', 'Milk and eggs']);
+  });
+});
+
+describe('an editor on its way to another card', () => {
+  const to = {x: 0, y: 180, width: 200, height: 60};
+  const at = (ms: number) => onTheWay({x: 40, y: 0}, to, ms);
+
+  test('from where it was to the card’s place, slower as it gets there, and never past it', () => {
+    expect(at(0)).toEqual({x: 40, y: 0});
+    expect(at(ON_THE_WAY_MS)).toEqual({x: 0, y: 180});
+    expect(at(ON_THE_WAY_MS * 5)).toEqual({x: 0, y: 180});
+    expect(at(-5)).toEqual({x: 40, y: 0});
+    let last = 0;
+    let step = Infinity;
+    for (let ms = 30; ms <= ON_THE_WAY_MS; ms += 30) {
+      const {y} = at(ms);
+      expect(y).toBeGreaterThan(last);
+      expect(y - last).toBeLessThan(step);
+      [last, step] = [y, y - last];
+    }
   });
 });

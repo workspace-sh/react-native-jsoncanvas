@@ -48,7 +48,7 @@ export {
   type NewCard,
   type ResizeHandle,
 } from './editing';
-export {endWritten, keepWritten, takeShown, writingStep, type HeightOf, type Written} from './writing';
+export {endWritten, followWords, keepWritten, ON_THE_WAY_MS, onTheWay, takeShown, writingStep, type HeightOf, type Written} from './writing';
 export {arrowsOf, asksForCard, changeLine, connect, connectToNew, lineAt, newCardAt, newCardBeside, sideTowards, type Arrows} from './lines';
 export {connectionPoint, controlPoints, distanceToLine, edgePaths, endAngle, type Point} from './line-geometry';
 export {bringToFront, colorCard, inLine, sendToBack, type Guide} from './arranging';

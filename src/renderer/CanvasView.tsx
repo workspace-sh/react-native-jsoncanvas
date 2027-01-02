@@ -1437,6 +1437,12 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
     {isCameraAnimating, isPinching},
   );
 
+  // The card being written in is under its editor. While that's on its way to another card, that one isn't drawn yet:
+  // the same words would be there twice.
+  const coming = editing.writing?.onTheWay ? editing.writing.nodeId : null;
+  const drawnNodes = useMemo(() => (coming === null ? visibleNodes : visibleNodes.filter(n => n.id !== coming)), [visibleNodes, coming]);
+  const pictureNodes = useMemo(() => (coming === null ? allNodes : allNodes.filter(n => n.id !== coming)), [allNodes, coming]);
+
   const contextValue = useMemo(
     () => ({colorScheme}),
     [colorScheme],
@@ -1471,9 +1477,9 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
       <GestureDetector gesture={gesture}>
         <View ref={canvasViewRef} style={cursor === 'auto' ? styles.root : [styles.root, {cursor} as object]} onLayout={onLayout} collapsable={false}>
           <SkiaCanvasLayer
-            allNodes={visibleNodes}
+            allNodes={drawnNodes}
             edges={visibleEdges}
-            pictureNodes={allNodes}
+            pictureNodes={pictureNodes}
             pictureEdges={allEdges}
             nodes={nodeMap}
             colorScheme={colorScheme}
@@ -1513,7 +1519,7 @@ export function CanvasView({content, basePath, picturePath, initialViewState, on
       </GestureDetector>
       {editing.writing && (
         <TextEditorLayer
-          key={editing.writing.nodeId}
+          key={editing.writing.n}
           writing={editing.writing}
           camera={camera}
           viewport={viewport}
