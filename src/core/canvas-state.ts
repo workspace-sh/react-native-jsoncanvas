@@ -97,10 +97,18 @@ function indexIn(map: Map<string, unknown>, id: string): number {
 }
 
 /**
+ * The card two people wrote in, for one that a merge of their versions has put
+ * under it: that one's id is the first's, and eight hexadecimal digits after a
+ * dash. Any other card's own id.
+ */
+export const writtenIn = (nodeId: string): string => nodeId.replace(/(-[0-9a-f]{8}(-\d+)?)+$/, '');
+
+/**
  * A document that can be read and changed. `kept` is the history to go on
  * with, when this is the same canvas read again (another device changed it):
  * what was done before can still be undone. A step whose card has since gone
- * does nothing.
+ * does nothing, and nor does one over words another device has put there since:
+ * only what was done here is taken back.
  */
 export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHistory): CanvasState {
   // Fields beside the nodes and edges that the spec doesn't name are kept.
@@ -129,6 +137,32 @@ export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHi
       history.record(op);
       open = null;
     }
+  }
+
+  /** The card that holds `text` as a step left it: the step's own, or the one a merge has put its words in. */
+  function holding(nodeId: string, text: string): string | undefined {
+    const there = nodes.get(nodeId);
+    if (there?.type === 'text' && there.text === text) return nodeId;
+    const first = writtenIn(nodeId);
+    for (const node of nodes.values()) if (node.type === 'text' && node.text === text && writtenIn(node.id) === first) return node.id;
+    return undefined;
+  }
+
+  /** Apply a step taken back, or done again: not over what another device has written there since. */
+  function applyAgain(op: Operation): void {
+    if (op.type === 'batch') return op.ops.forEach(applyAgain);
+    if (op.type === 'updateTextNodeText') {
+      const nodeId = holding(op.nodeId, op.prevText);
+      if (nodeId !== undefined) applyOperation({...op, nodeId});
+      return;
+    }
+    const there = 'nodeId' in op ? nodes.get(op.nodeId) : undefined;
+    // A card grows with what's written in it: the size is the other device's too.
+    if (op.type === 'resizeNode' && (there?.width !== op.prevWidth || there.height !== op.prevHeight)) return;
+    if (op.type === 'removeNode') {
+      if (there?.type === 'text' && op.node.type === 'text' && there.text !== op.node.text) return;
+    }
+    applyOperation(op);
   }
 
   function applyOperation(op: Operation): void {
@@ -478,7 +512,7 @@ export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHi
       open = null;
       const op = history.undo();
       if (!op) return false;
-      applyOperation(invertOperation(op));
+      applyAgain(invertOperation(op));
       return true;
     },
 
@@ -486,7 +520,7 @@ export function createCanvasState(source: CanvasDocument, kept?: CanvasCommandHi
       open = null;
       const op = history.redo();
       if (!op) return false;
-      applyOperation(op);
+      applyAgain(op);
       return true;
     },
   };
