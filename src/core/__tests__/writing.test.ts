@@ -82,6 +82,34 @@ describe('what an editor shows, once the writing is over', () => {
     expect(old.texts()).toEqual(['Here before', '']);
   });
 
+  describe('a merge put the two people’s words in two cards meanwhile', () => {
+    /** As a host gives it back: the same canvas, read again. */
+    const merged = (nodes: CanvasNode[]) => createCanvasState({nodes, edges: []});
+    const mine = (id: string) => ({...card(id, 'Milk'), y: 80});
+
+    test('the writing goes on in the card with its words, and makes no other', () => {
+      const {written} = writing('Milk', false);
+      const state = merged([card('b', 'Theirs'), mine('b-0123abcd')]);
+      written.text = 'Milk and eggs';
+      keepWritten(state, written, heightOf);
+      expect((state.document.nodes ?? []).map(n => (n.type === 'text' ? [n.id, n.text] : n.type))).toEqual([['b', 'Theirs'], ['b-0123abcd', 'Milk and eggs']]);
+      expect(written.nodeId).toBe('b-0123abcd');
+      // The other way round, once the devices have settled which was first.
+      const again = merged([card('b', 'Milk and eggs'), {...mine('b-89abcdef'), text: 'Theirs'} as CanvasNode]);
+      written.text = 'Milk, eggs';
+      keepWritten(again, written, heightOf);
+      expect((again.document.nodes ?? []).map(n => (n.type === 'text' ? [n.id, n.text] : n.type))).toEqual([['b', 'Milk, eggs'], ['b-89abcdef', 'Theirs']]);
+    });
+
+    test('a card that only says the same is somebody else’s', () => {
+      const {written} = writing('Milk', false);
+      const state = merged([card('b', 'Theirs'), mine('b2'), mine('c-0123abcd')]);
+      written.text = 'Milk and eggs';
+      keepWritten(state, written, heightOf);
+      expect((state.document.nodes ?? []).map(n => (n.type === 'text' ? n.text : n.type))).toEqual(['Theirs', 'Milk', 'Milk', 'Milk and eggs']);
+    });
+  });
+
   test('changed on another device meanwhile: both are kept', () => {
     const {state, written, texts} = writing('Milk', false);
     endWritten(state, written, heightOf);

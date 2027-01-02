@@ -23,10 +23,33 @@ export const writingStep = (nodeId: string): string => `write ${nodeId}`;
 
 const isEmpty = (written: Written): boolean => written.isNew && written.text.trim() === '';
 
+/**
+ * The card two people wrote in, for one that a merge of their versions has put
+ * under it: that one's id is the first's, and eight hexadecimal digits after a
+ * dash. Any other card's own id.
+ */
+const writtenIn = (nodeId: string): string => nodeId.replace(/(-[0-9a-f]{8}(-\d+)?)+$/, '');
+
+/**
+ * Two people wrote in one card, and a host that merges their versions has put
+ * one's words in a card of their own (or back in the first, where it has the
+ * two the other way round): the writing goes on where its words are now.
+ */
+function followWords(state: CanvasState, written: Written): void {
+  const there = state.getNode(written.nodeId);
+  if (written.base === '' || (there?.type === 'text' && there.text === written.base)) return;
+  const first = writtenIn(written.nodeId);
+  const now = state.document.nodes?.find(node => node.type === 'text' && node.text === written.base && writtenIn(node.id) === first);
+  if (now?.type !== 'text') return;
+  written.nodeId = now.id;
+  written.card = now;
+}
+
 /** The text as it's written so far, into the canvas. */
 export function keepWritten(state: CanvasState, written: Written, heightOf: HeightOf): void {
+  if (written.text === written.base) return;
+  followWords(state, written);
   const {text, base, card} = written;
-  if (text === base) return;
   const there = state.getNode(written.nodeId);
   const needed = heightOf(text, card.width);
   if (there?.type === 'text' && there.text === base) {
