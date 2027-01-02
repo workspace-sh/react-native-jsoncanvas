@@ -107,6 +107,7 @@ export type CanvasFeedback = 'select' | 'lift' | 'add' | 'align';
 
 /** What a host's own text editor is given, to write a card in place (`renderTextEditor`). */
 export interface CanvasTextEditorProps {
+  /** The card being written in. It can become another one, where a host's merge has put its words in a card of their own: the editor is the same, and only its place changes. */
   nodeId: string;
   /** The card's text when the writing began: the editor keeps its own from there. */
   text: string;

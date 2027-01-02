@@ -224,6 +224,28 @@ export function deskWritingCamera(
   return revealCamera(card, from, area, minScale) ?? from;
 }
 
+/**
+ * Where the camera is once the writing has gone on in another card: as it is,
+ * where all of that one can be seen. Else moved no further than it takes, and
+ * never zoomed: the text stays the size it was. A card higher than there's room
+ * for is seen from its top.
+ */
+export function followingCamera(
+  card: Rect,
+  now: {tx: number; ty: number; s: number},
+  area: {width: number; top: number; bottom: number; left?: number},
+): {tx: number; ty: number; s: number} {
+  const margin = 12;
+  const within = (at: number, size: number, from: number, to: number) => Math.max(from + margin, Math.min(at, to - margin - size));
+  const [x, y] = [card.x * now.s + now.tx, card.y * now.s + now.ty];
+  const [width, height] = [card.width * now.s, card.height * now.s];
+  const left = area.left ?? 0;
+  const seen = (at: number, size: number, from: number, to: number) => at >= from && at + size <= to;
+  const tx = seen(x, width, left, area.width) ? now.tx : now.tx + within(x, width, left, area.width) - x;
+  const ty = seen(y, height, area.top, area.bottom) ? now.ty : now.ty + within(y, height, area.top, area.bottom) - y;
+  return tx === now.tx && ty === now.ty ? now : {tx, ty, s: now.s};
+}
+
 /** The pointer's shape over a selected card: what a drag from there would do. */
 export function cursorFor(grab: Grab | null): 'auto' | 'crosshair' | 'nwse-resize' | 'nesw-resize' {
   if (isSide(grab)) return 'crosshair';

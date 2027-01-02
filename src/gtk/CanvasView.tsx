@@ -424,6 +424,17 @@ export function CanvasView({
   const focus = useCallback((): void => {
     areaRef.current?.grabFocus();
   }, []);
+  const eachFrame = useCallback(
+    (more: () => boolean): void => {
+      areaRef.current?.addTickCallback(() => {
+        const again = more();
+        redraw();
+        return again;
+      });
+    },
+    [redraw],
+  );
+
   const edits = useCanvasEditing({
     editable,
     doc,
@@ -432,6 +443,7 @@ export function CanvasView({
     moveCamera: apply,
     cameraMoved,
     redraw,
+    eachFrame,
     focus,
     ...(onEditingChange ? { onEditingChange } : {}),
     ...(onActivate ? { onActivate } : {}),

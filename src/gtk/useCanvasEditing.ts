@@ -6,6 +6,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import {
   connectToNew,
   duplicate,
   endWritten,
+  followWords,
   freePlace,
   keepWritten,
   inLine,
@@ -32,6 +34,8 @@ import {
   nameGroup,
   NEW_CARD_SIZE,
   NEW_TEXT_CARD,
+  ON_THE_WAY_MS,
+  onTheWay,
   newCardAt,
   newCardBeside,
   resizedBy,
@@ -53,6 +57,7 @@ import {
 import {
   deskWritingCamera,
   edgeScroll,
+  followingCamera,
   grabAt,
   heldAt,
   isSide,
@@ -155,6 +160,8 @@ interface Session extends Written {
   /** How high the editor says its text is, in the canvas's units. */
   shownHeight: number;
   timer: ReturnType<typeof setTimeout> | null;
+  /** Its words went to another card: where the editor left for it, and when, until it's there. */
+  way: { from: { x: number; y: number }; since: number } | null;
 }
 
 /** A line being drawn from a side of the selected card. */
@@ -195,6 +202,8 @@ interface Options {
   /** The camera is the reader's from here: no fit is made again when the view changes size. */
   cameraMoved: () => void;
   redraw: () => void;
+  /** Drawn again at each frame, for as long as `more` says so. */
+  eachFrame: (more: () => boolean) => void;
   /** The keyboard goes back to the canvas. */
   focus: () => void;
   onEditingChange?: (state: CanvasEditingState) => void;
@@ -228,6 +237,7 @@ export function useCanvasEditing({
   moveCamera,
   cameraMoved,
   redraw,
+  eachFrame,
   focus,
   onEditingChange,
   onActivate,
@@ -337,6 +347,7 @@ export function useCanvasEditing({
         at,
         shownHeight: 0,
         timer: null,
+        way: null,
       };
       setSelectedId(nodeId);
       writings.current += 1;
@@ -348,6 +359,45 @@ export function useCanvasEditing({
     [current, editable, camera, viewport, moveCamera, redraw, setSelectedId],
   );
 
+  /** The words are in another card than they were: the editor and that card go there together, and the camera only as far as it has to. */
+  const goWithWords = useCallback(
+    (s: Session, left: { x: number; y: number }): void => {
+      const now = camera.current;
+      const size = viewport();
+      setSelectedId(s.nodeId);
+      s.way = { from: left, since: Date.now() };
+      eachFrame(() => {
+        if (session.current !== s || s.way === null) return false;
+        if (Date.now() - s.way.since >= ON_THE_WAY_MS) s.way = null;
+        return s.way !== null;
+      });
+      if (now === null || size === null) return;
+      const from = { tx: now.tx, ty: now.ty, s: now.scale };
+      const card = {
+        ...s.card,
+        height: Math.max(s.card.height, textCardHeight(s.text, s.card.width)),
+      };
+      const to = followingCamera(card, from, {
+        width: size.width,
+        top: 0,
+        bottom: size.height,
+      });
+      if (to === from) return;
+      s.at = fromHits(to);
+      moveCamera(s.at);
+    },
+    [camera, viewport, setSelectedId, eachFrame, moveCamera],
+  );
+
+  // What came in from another device has the words somewhere else.
+  useLayoutEffect(() => {
+    const s = session.current;
+    const state = current();
+    if (s === null || !state) return;
+    const { x, y } = s.card;
+    if (followWords(state, s)) goWithWords(s, { x, y });
+  }, [document, current, goWithWords]);
+
   const onChangeText = useCallback(
     (text: string): void => {
       const s = session.current;
@@ -358,9 +408,10 @@ export function useCanvasEditing({
         s.timer = null;
         const state = current();
         if (session.current !== s || !state || !editable) return;
+        const was = { id: s.nodeId, x: s.card.x, y: s.card.y };
         keepWritten(state, s, textCardHeight);
         // Kept beside what came in from another device, it's another card.
-        if (selectedRef.current !== s.nodeId) setSelectedId(s.nodeId);
+        if (was.id !== s.nodeId) goWithWords(s, was);
         cameraMoved();
         draw();
         // A new card is nothing to save until something's in it.
@@ -368,7 +419,7 @@ export function useCanvasEditing({
       }, HAND_OUT_MS);
       redraw();
     },
-    [current, editable, cameraMoved, draw, handOut, redraw, setSelectedId],
+    [current, editable, cameraMoved, draw, handOut, redraw, goWithWords],
   );
 
   const onHeight = useCallback(
@@ -929,7 +980,13 @@ export function useCanvasEditing({
           s.shownHeight,
           s.text === s.base ? 0 : textCardHeight(s.text, node.width),
         );
-        return needed === node.height ? node : { ...node, height: needed };
+        const at =
+          s.way === null
+            ? node
+            : onTheWay(s.way.from, node, Date.now() - s.way.since);
+        return needed === node.height && at === node
+          ? node
+          : { ...node, x: at.x, y: at.y, height: needed };
       }
       if (h?.to == null || lining.current !== null || !h.ids.has(node.id))
         return node;

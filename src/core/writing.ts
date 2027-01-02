@@ -1,6 +1,6 @@
 import {addTextCard, freePlace, NEW_TEXT_CARD, writeText} from './editing';
 import type {CanvasState} from './canvas-state';
-import type {TextNode} from './types';
+import type {Rect, TextNode} from './types';
 
 /** A card being written in, apart from how that's shown. */
 export interface Written {
@@ -34,15 +34,26 @@ const writtenIn = (nodeId: string): string => nodeId.replace(/(-[0-9a-f]{8}(-\d+
  * Two people wrote in one card, and a host that merges their versions has put
  * one's words in a card of their own (or back in the first, where it has the
  * two the other way round): the writing goes on where its words are now.
+ * Whether that's another card than it was.
  */
-function followWords(state: CanvasState, written: Written): void {
+export function followWords(state: CanvasState, written: Written): boolean {
   const there = state.getNode(written.nodeId);
-  if (written.base === '' || (there?.type === 'text' && there.text === written.base)) return;
+  if (written.base === '' || (there?.type === 'text' && there.text === written.base)) return false;
   const first = writtenIn(written.nodeId);
   const now = state.document.nodes?.find(node => node.type === 'text' && node.text === written.base && writtenIn(node.id) === first);
-  if (now?.type !== 'text') return;
+  if (now?.type !== 'text') return false;
   written.nodeId = now.id;
   written.card = now;
+  return true;
+}
+
+/** How long an editor is on its way to another card's place, in milliseconds. */
+export const ON_THE_WAY_MS = 300;
+
+/** Where an editor is, `ms` after it left `from` for the place of `card`: fast at first, and softly there. */
+export function onTheWay(from: {x: number; y: number}, card: Rect, ms: number): {x: number; y: number} {
+  const left = (1 - Math.max(0, Math.min(1, ms / ON_THE_WAY_MS))) ** 3;
+  return {x: card.x + (from.x - card.x) * left, y: card.y + (from.y - card.y) * left};
 }
 
 /** The text as it's written so far, into the canvas. */

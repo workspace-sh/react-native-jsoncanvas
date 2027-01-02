@@ -1,5 +1,5 @@
 import {createCanvasState} from '../index';
-import {cursorFor, deskWritingCamera, edgeScroll, grabAt, heldAt, pressedAt, pressMap, revealCamera, selectableAt, writingCamera} from '../hits';
+import {cursorFor, deskWritingCamera, edgeScroll, followingCamera, grabAt, heldAt, pressedAt, pressMap, revealCamera, selectableAt, writingCamera} from '../hits';
 
 const text = (id: string, x: number, y: number) => ({id, type: 'text' as const, x, y, width: 100, height: 60, text: id});
 
@@ -200,5 +200,37 @@ describe('deskWritingCamera', () => {
 describe('cursorFor', () => {
   it('says what a drag would do', () => {
     expect(['top', 'top-left', 'bottom-left', 'move', null].map(g => cursorFor(g as never))).toEqual(['crosshair', 'nwse-resize', 'nesw-resize', 'auto', 'auto']);
+  });
+});
+
+describe('the camera, as the writing goes on in another card', () => {
+  const area = {width: 390, top: 100, bottom: 560};
+  const now = {tx: 12, ty: 200, s: 1.3};
+  const card = (y: number, height = 70) => ({x: 0, y, width: 280, height});
+
+  test('stays still where all of that card can be seen', () => {
+    expect(followingCamera(card(160), now, area)).toBe(now);
+  });
+
+  test('goes up as far as it takes where the keyboard is over it, and isn’t zoomed', () => {
+    const to = followingCamera(card(260), now, area);
+    expect(to).toMatchObject({tx: now.tx, s: now.s});
+    expect(260 * to.s + to.ty + 70 * to.s).toBeCloseTo(area.bottom - 12);
+  });
+
+  test('comes down where the bar at the top is over it', () => {
+    const to = followingCamera(card(-120), now, area);
+    expect(-120 * to.s + to.ty).toBeCloseTo(area.top + 12);
+  });
+
+  test('a card higher than there’s room for is seen from its top', () => {
+    const to = followingCamera(card(200, 900), now, area);
+    expect(200 * to.s + to.ty).toBeCloseTo(area.top + 12);
+  });
+
+  test('one beside it is brought in from the side', () => {
+    const to = followingCamera({...card(0), x: 400, width: 200}, now, {...area, width: 600, left: 100});
+    expect(to.ty).toBe(now.ty);
+    expect(400 * to.s + to.tx + 200 * to.s).toBeCloseTo(600 - 12);
   });
 });

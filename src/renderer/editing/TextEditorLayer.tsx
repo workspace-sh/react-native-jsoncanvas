@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {Keyboard, Platform, Pressable, StyleSheet, TextInput} from 'react-native';
-import Animated, {useAnimatedStyle, type SharedValue} from 'react-native-reanimated';
+import Animated, {Easing, useAnimatedStyle, useSharedValue, withTiming, type SharedValue} from 'react-native-reanimated';
+import {ON_THE_WAY_MS} from '../../core';
 import {NODE} from '../metrics';
 import {getNodeColors, getTextColor, type ColorScheme} from '../theme';
 import type {CanvasTextEditorProps} from './types';
@@ -40,10 +41,18 @@ export function TextEditorLayer({writing, camera, viewport, insets, colorScheme,
   const maxHeight = Math.max(80, keyboardTop - insets.bottom - 8 - top);
   const height = Math.min(maxHeight, Math.max(card.height * s, written));
   const width = Math.min(card.width * s, viewport.width - 24);
+  // Its words can go to another card while it's written in: it goes there too, once and softly.
+  const x = useSharedValue(card.x);
+  const y = useSharedValue(card.y);
+  useEffect(() => {
+    const softly = {duration: ON_THE_WAY_MS, easing: Easing.out(Easing.cubic)};
+    x.value = withTiming(card.x, softly);
+    y.value = withTiming(card.y, softly);
+  }, [card.x, card.y, x, y]);
   const place = useAnimatedStyle(() => ({
-    left: card.x * camera.scale.value + camera.translateX.value,
-    top: card.y * camera.scale.value + camera.translateY.value,
-  }), [card.x, card.y]);
+    left: x.value * camera.scale.value + camera.translateX.value,
+    top: y.value * camera.scale.value + camera.translateY.value,
+  }));
 
   const onHeight = useCallback((h: number) => setWritten(Math.ceil(h)), []);
   const editor: CanvasTextEditorProps = {nodeId: writing.nodeId, text: writing.text, onChangeText, reader, fontSize, padding, maxHeight, onHeight, shown};

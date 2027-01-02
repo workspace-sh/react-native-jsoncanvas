@@ -185,7 +185,8 @@ Fields the format doesn't name are kept, and a new card left empty goes away.
 A card changed elsewhere while it's being written in keeps both texts. A host
 that merges two people's versions itself can put one's text in a card of its
 own, whose id is the first card's followed by `-` and eight hexadecimal digits:
-the writing then goes on in whichever of them has its words.
+the writing then goes on in whichever of them has its words, and the editor goes
+to that card. It stays the same editor: its caret, selection and keyboard stay.
 The changes are pure functions in `src/core/editing.ts`, with no React, for
 any renderer to use.
 
